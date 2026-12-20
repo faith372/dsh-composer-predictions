@@ -1,6 +1,6 @@
 {
   "name": "dsh-composer-predictions",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "Composer predictions for DeepSeek Harness: suggests your next message in gray inside the empty composer after an assistant reply. Press Tab to accept it as an editable draft, Esc to dismiss; it never sends automatically.",
   "license": "MIT",

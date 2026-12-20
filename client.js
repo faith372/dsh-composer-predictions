@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
       zh: {
         'settings.group': '输入框预测',
         'settings.title': '启用输入框预测',
-        'settings.description': '助手回复结束后，用当前会话的模型额外预测你的下一句，并在空输入框内以灰字显示。按 Tab 接受为可编辑草稿，不会自动发送；输入时会暂时隐藏，清空输入框后重新出现；按 Esc 忽略，发送新消息后也会被新预测替换。每次顶层回复会多一次模型调用。',
+        'settings.description': '助手回复结束后，用当前会话的模型额外预测你的下一句，并在空输入框内以灰字显示。按 Tab 接受为可编辑草稿，不会自动发送；输入时会暂时隐藏，清空输入框后重新出现；按 Esc 忽略，发送新消息后也会被新预测替换。长预测会自动换行，默认显示最多 3 行摘要，悬停输入框或点击聚焦即可展开全文，移开或失焦后恢复摘要。每次顶层回复会多一次模型调用。',
         'settings.style.label': '预测风格',
         'settings.style.description': '决定预测是自然跟进（均衡），还是优先给出具体的下一步动作（主动）。切换后会立即按新风格刷新当前建议。',
         'settings.style.balanced': '均衡',
@@ -46,7 +46,7 @@ window.__ModuleLoader__.load({
       en: {
         'settings.group': 'Composer predictions',
         'settings.title': 'Enable composer predictions',
-        'settings.description': 'After the assistant finishes a reply, its prediction of your next message is shown in gray inside the empty composer, using this conversation\'s model. Press Tab to accept it as an editable draft; it is never sent automatically. Typing hides it temporarily and clearing the composer brings it back; press Esc to dismiss it, or send a new message and it will be replaced. Each top-level reply costs one extra model call.',
+        'settings.description': 'After the assistant finishes a reply, its prediction of your next message is shown in gray inside the empty composer, using this conversation\'s model. Press Tab to accept it as an editable draft; it is never sent automatically. Typing hides it temporarily and clearing the composer brings it back; press Esc to dismiss it, or send a new message and it will be replaced. Longer predictions wrap onto multiple lines: up to 3 lines are shown at rest, and hovering the input or focusing the composer expands the full preview; moving away or blurring collapses it again. Each top-level reply costs one extra model call.',
         'settings.style.label': 'Prediction style',
         'settings.style.description': 'Choose whether predictions follow the conversation naturally (Balanced) or lead with a concrete next action (Proactive). Switching refreshes the current suggestion immediately.',
         'settings.style.balanced': 'Balanced',
@@ -62,6 +62,14 @@ window.__ModuleLoader__.load({
     const CSS = `
 .dcp-ghost{font:inherit;letter-spacing:normal;color:inherit;animation:dcp-prediction-in 160ms ease-out both}
 @keyframes dcp-prediction-in{from{opacity:0}to{opacity:1}}
+/* The host placeholder is single-line, absolute, and pointer-transparent for
+   the default hint. While our ghost is inside it, turn it into a flow box
+   layered over the empty editor with the same top pad and line rhythm: its
+   height then grows the composer (up to the host's 14-line scroll cap).
+   At rest show a 3-line wrapped summary; hovering the input scrollport or
+   focusing anywhere in the composer expands the complete prediction. */
+[data-composer-placeholder]:has(.dcp-ghost){position:relative;inset:auto;box-sizing:border-box;margin:-36px 8px 0 14px;min-height:36px;padding:4px 0 0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;text-overflow:clip;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3}
+[data-input-scroll]:hover [data-composer-placeholder]:has(.dcp-ghost),[data-composer-card]:focus-within [data-composer-placeholder]:has(.dcp-ghost){display:block;-webkit-line-clamp:unset;line-clamp:unset;overflow:visible}
 .dcp-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .dcp-set-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0}
 .dcp-set-row + .dcp-set-row{border-top:0.5px solid var(--dsw-alias-border-l2)}

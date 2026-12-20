@@ -9,6 +9,11 @@ you dismiss with Esc, accept, send, or a new reply replaces it. There is no
 visible hint row under the composer: the gray prediction itself is the only
 visible surface, and these keyboard controls are documented here and in the
 plugin description and Settings text.
+Longer predictions wrap inside the composer: at rest the preview shows up to
+three lines, and hovering over the input (or clicking/focusing the composer)
+expands the full prediction as a multi-line preview; leaving or blurring
+collapses it back to the three-line summary. Expansion is preview-only and
+never changes the draft or accepts the prediction.
 In Settings → General → Composer predictions you can switch it off and choose a
 prediction style: **Balanced** (the natural mix) or **Proactive** (concrete next
 actions). Proactive style is instructed to propose a specific next step even
@@ -31,9 +36,11 @@ legacy `concise` preference from earlier versions migrates to `balanced`.
   `GET /api/dsh-composer-predictions/state?sessionId=…`.
 - **Browser half** renders the suggestion through the built-in composer slots:
   `conversation.input.placeholder` paints the ghost text with the composer's own
-  typography, `settings.general.group` adds the switch and style selector, and
-  a headless controller registered in `conversation.composer.dock` binds Tab
-  (accept) and Esc (dismiss) and polls state without drawing any visible row.
+  typography and wraps it in place (3-line summary at rest, full expand on
+  hover/focus, bounded by the composer's own 14-line scroll cap),
+  `settings.general.group` adds the switch and style selector, and a headless
+  controller registered in `conversation.composer.dock` binds Tab (accept) and
+  Esc (dismiss) and polls state without drawing any visible row.
 - A new turn, accepting, dismissing, or turning the feature off clears the
   suggestion; a superseded generation is aborted. Typing or attaching a file
   only hides the suggestion while the draft is non-empty: it is not consumed
@@ -49,7 +56,7 @@ legacy `concise` preference from earlier versions migrates to `balanced`.
 
 | Surface | What you see |
 |---|---|
-| Composer (empty, idle) | Gray predicted message for your next reply — the only visible surface. Press **Tab** to accept as an editable draft; press **Esc** to dismiss |
+| Composer (empty, idle) | Gray predicted message for your next reply — the only visible surface. Wraps to a 3-line summary at rest; hover the input or focus the composer to expand the full preview. Press **Tab** to accept as an editable draft; press **Esc** to dismiss |
 | Settings → General | "Composer predictions" group with the enable switch, the Balanced / Proactive style selector, and a retry action when a setting cannot be read or saved |
 
 No keycap, "accept prediction" label, close button, pending row, or other
@@ -67,9 +74,13 @@ technology.
   auxiliary calls and rebuilds them under the new style (normally one extra
   call for the current reply). Switching with no suggestion present makes no
   request.
-- Interaction is keyboard-only: **Tab** accepts and **Esc** dismisses while
-  focus is in the composer. The gray ghost text itself is a non-interactive
-  placeholder and is not tappable or clickable.
+- Accepting and dismissing are keyboard-only: **Tab** accepts and **Esc**
+  dismisses while focus is in the composer. The gray ghost text itself is a
+  non-interactive placeholder — clicking it just focuses the composer (which
+  expands the preview), it does not accept the prediction.
+- The expanded preview stays inside the host composer's own height limit
+  (`--dsh-composer-text-max-height`, 14 lines); longer predictions scroll with
+  the composer rather than covering the toolbar or conversation.
 - Predictions are hidden while the agent is running, while the composer has
   text or attachments, or while a command/Plan draft is active. Typing or
   attaching something is temporary: the ready suggestion (or an in-flight
@@ -80,14 +91,15 @@ technology.
   log and is lost on Host restart.
 - The switch and style are stored in
   `<DSH home>/composer-predictions/settings.json`, not in the profile patch.
-- The docked composer placeholder is one ellipsized line. The prompt asks for a
-  natural sentence (Proactive may go longer when a next step needs specifics),
-  the default output budget is 1024 tokens, and the hard safety cap is 500
-  characters so a richer actionable suggestion is not thrown away. Longer
-  predictions may look truncated in the composer; pressing Tab inserts the
-  full predicted text as the editable draft. Inside the 16k-character
-  transcript budget the newest suggestion is clipped while keeping room for
-  the human prompt that preceded the reply.
+- The preview wraps and expands instead of ellipsizing to one line: at rest it
+  shows up to 3 lines, and hover/focus reveals the complete wrapped prediction
+  within the composer's 14-line scroll cap. The prompt asks for a natural
+  sentence (Proactive may go longer when a next step needs specifics), the
+  default output budget is 1024 tokens, and the hard safety cap is 500
+  characters so a richer actionable suggestion is not thrown away. Pressing Tab
+  inserts the full predicted text as the editable draft. Inside the
+  16k-character transcript budget the newest suggestion is clipped while
+  keeping room for the human prompt that preceded the reply.
 - Model or network failures are silent by design (the feature is an ambient
   hint): a suggestion simply does not appear for that turn.
 - Accepted/dismissed suggestions are suppressed by prediction id for three

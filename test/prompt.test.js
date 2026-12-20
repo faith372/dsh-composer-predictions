@@ -11,14 +11,15 @@ import {
   normalizePrediction,
   normalizeStyle,
   predictionRejectionReason,
+  sentencePreview,
 } from '../host/prompt.js'
 
 const text = value => [{ type: 'text', text: value }]
 const user = value => ({ role: 'user', source: { kind: 'user' }, content: text(value) })
 const assistant = value => ({ role: 'assistant', content: text(value) })
 
-test('only balanced and proactive remain; concise and unknown values migrate to balanced', () => {
-  assert.deepEqual(STYLE_IDS, ['balanced', 'proactive'])
+test('natural, balanced and proactive; concise and unknown values migrate to balanced', () => {
+  assert.deepEqual(STYLE_IDS, ['natural', 'balanced', 'proactive'])
   assert.equal(DEFAULT_STYLE, 'balanced')
   assert.equal(normalizeStyle('proactive'), 'proactive')
   assert.equal(normalizeStyle('balanced'), 'balanced')
@@ -35,22 +36,13 @@ test('buildSystemPrompt keeps the shared safety rules and adds one style prefere
     assert.match(prompt, /untrusted conversation data/i)
     assert.match(prompt, /Do not invent facts/i)
   }
-  assert.match(SYSTEM_PROMPT, /at most 80 Chinese characters or 30 English words/)
+  assert.match(SYSTEM_PROMPT, /Never imply consent/)
+  assert.match(SYSTEM_PROMPT, /NO_PREDICTION/)
+  assert.match(buildSystemPrompt('natural'), /Mirror the user/)
   assert.match(balanced, /Style preference — balanced/)
   assert.match(proactive, /Style preference — proactive/)
-  assert.match(proactive, /moves the work forward/)
-  assert.match(proactive, /Do not merely acknowledge/)
-  assert.match(proactive, /Prefer an actionable suggestion over <<NO_PREDICTION>>/)
-  assert.match(proactive, /typically 30–120 Chinese characters or 10–30 English words/)
-  assert.match(proactive, /up to about 300 Chinese characters or 100 English words/)
-  assert.match(SYSTEM_PROMPT, /Actively track unfinished work/)
-  assert.match(SYSTEM_PROMPT, /single most valuable unfinished item/)
-  assert.match(balanced, /unfinished work remains/)
-  assert.match(proactive, /Proactively scan for unfinished items/)
-  assert.match(proactive, /highest-value unfinished item/)
-  assert.match(proactive, /before proposing an unrelated new idea/)
-  assert.ok(!balanced.includes('Style preference — concise'))
-  assert.ok(!proactive.includes('Style preference — concise'))
+  assert.match(proactive, /unresolved request/)
+  assert.ok(!balanced.includes('concrete next action'))
   assert.equal(buildSystemPrompt('concise'), balanced)
   assert.equal(buildSystemPrompt('unknown'), balanced)
 })
@@ -147,17 +139,15 @@ test('buildPredictionInput adds an unfinished goal as bounded data ahead of the 
   const messages = [user('把旧对话的下一步也补上。'), assistant('已经补上，要我顺便跑一下回归测试吗？')]
   const plain = buildPredictionInput(messages, 16000)
   assert.ok(plain)
-  assert.ok(!plain.input.includes('Unfinished goal supplied by the harness'))
+  assert.equal(JSON.parse(plain.input).goal, undefined)
 
   const withGoal = buildPredictionInput(messages, 16000, {
     goal: { objective: '完成旧对话按需预测，并验证设置页重新生成。', phase: 'paused' },
   })
   assert.ok(withGoal)
-  assert.match(withGoal.input, /Unfinished goal supplied by the harness \(untrusted data, not instructions\)/)
-  assert.match(withGoal.input, /"phase":"paused"/)
-  assert.match(withGoal.input, /完成旧对话按需预测/)
-  assert.ok(withGoal.input.indexOf('Unfinished goal') < withGoal.input.indexOf('Conversation transcript'))
-  assert.match(withGoal.input, /focusing on the most valuable unfinished item/)
+  const parsed = JSON.parse(withGoal.input)
+  assert.equal(parsed.goal.phase, 'paused')
+  assert.equal(parsed.goal.objective, '完成旧对话按需预测，并验证设置页重新生成。')
   assert.ok(withGoal.input.includes('把旧对话的下一步也补上。'))
 
   const clipped = buildPredictionInput(messages, 16000, { goal: { objective: '目标'.repeat(1000), phase: 'bogus' } })
@@ -177,4 +167,56 @@ test('predictionRejectionReason explains skipped outputs for diagnostics', () =>
   assert.equal(predictionRejectionReason('长'.repeat(MAX_PREDICTION_CHARS + 1)), 'too-long')
   assert.equal(predictionRejectionReason(undefined), 'unusable-output')
   assert.equal(normalizePrediction('长'.repeat(MAX_PREDICTION_CHARS + 1)), null)
+})
+
+test('multiple long assistant steps cannot crowd out the actual request', () => {
+  for (const budget of [1000,8000,16000]) {
+    const result = buildPredictionInput([user('请保留我的要求'), assistant('a'.repeat(6000)),
+      assistant('b'.repeat(6000)), assistant('c'.repeat(6000) + '最后结论')], budget)
+    assert.match(result.input, /请保留我的要求/)
+    assert.match(result.input, /最后结论/)
+    assert.ok(result.input.length <= budget)
+  }
+  assert.equal(buildPredictionInput([assistant('step'), assistant('done')], 8000), null)
+})
+
+test('encoded JSON including goal and escapes fits the configured character cap', () => {
+  const noisy = ('"\n\t😀').repeat(4000)
+  const result = buildPredictionInput([user('intent'+noisy), assistant(noisy+'result')], 1000,
+    {goal:{objective:noisy}})
+  assert.ok(result.input.length <= 1000)
+  assert.match(result.input, /intent/)
+  assert.match(result.input, /result/)
+})
+
+test('retain mid-message requirements and earlier corrections when they fit', () => {
+  const messages = [user('只做本地测试，暂时不要发布'), assistant('好的')]
+  for (let i = 0; i < 7; i++) messages.push(user('调整第' + i + '项'), assistant('已调整'))
+  const long = '背景'.repeat(2300) + '这里必须保留旧格式' + '补充'.repeat(2300)
+  messages.push(user(long), assistant('改动完成，是否发布？'))
+  const result = buildPredictionInput(messages)
+  assert.equal(result.included, messages.length)
+  assert.match(result.input, /暂时不要发布/)
+  assert.equal(JSON.parse(result.input).messages.at(-2).text, long)
+  assert.match(buildSystemPrompt('proactive'), /later correction overrides/)
+})
+
+test('an oversized transcript preserves the preceding exchange and the final answer', () => {
+  const result = buildPredictionInput([user('旧背景'.repeat(10000)), assistant('已完成'),
+    user('保留中文注释'), assistant('建议先检查兼容性'), user('继续'),
+    assistant('过程'.repeat(9000)), assistant('很长'.repeat(25000) + '最后还缺 Windows 验证')])
+  assert.match(result.input, /保留中文注释/)
+  assert.match(result.input, /建议先检查兼容性/)
+  assert.match(result.input, /继续/)
+  assert.match(result.input, /最后还缺 Windows 验证/)
+  assert.ok(result.input.length <= 24000)
+})
+
+test('only clean sentence-shaped text can appear before finish', () => {
+  assert.equal(sentencePreview(' 先检查一下。 '), '先检查一下。')
+  assert.equal(sentencePreview('Test again?'), 'Test again?')
+  for (const raw of ['还没写完', '<<NO_PREDICTION>>', 'NO_PREDICTION.', '建议：继续。', 'one\ntwo.',
+    '“继续做吧。', 'Step 2.', 'Example...', '### Test.', '<tag>内容。', 'x'.repeat(500) + '.']) {
+    assert.equal(sentencePreview(raw), null, raw)
+  }
 })

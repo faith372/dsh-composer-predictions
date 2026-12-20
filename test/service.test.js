@@ -152,7 +152,6 @@ test('a completed top-level turn produces one ready suggestion with the least re
   assert.equal(prepare.config.model, 'test-model')
   assert.equal(prepare.config.maxTokens, 1024)
   assert.equal(prepare.config.reasoningEffort, 'low')
-  assert.equal(prepare.config.maxTokens, 1024)
   assert.equal(streamed.options.sessionId, session.id)
   assert.equal(streamed.options.messages.length, 1)
   assert.match(streamed.options.system, /Style preference — balanced/)
@@ -225,7 +224,7 @@ test('disabled state, persisted preferences, and style reload survive a new serv
   assert.equal(await service.setStyle('proactive'), 'proactive')
   assert.equal(await service.setEnabled(false), false)
   const stored = JSON.parse(readFileSync(join(home, 'composer-predictions', 'settings.json'), 'utf8'))
-  assert.deepEqual(stored, { enabled: false, style: 'proactive', reasoningEffort: 'auto' })
+  assert.deepEqual(stored, { enabled: false, style: 'proactive', predictHistory: true, reasoningEffort: 'auto' })
   assert.equal(service.stateFor('').enabled, false)
 
   const session = makeSession()
@@ -260,6 +259,7 @@ test('changing style refreshes a ready suggestion in place under the new style',
   assert.equal(typeof original.id, 'string')
 
   await service.setStyle('proactive')
+  await service.ensurePrediction(session.id)
   await waitFor(() => ctx.calls.filter(call => call.kind === 'stream').length === 2)
   await waitFor(() => service.stateFor(session.id).status === 'ready')
   const refreshed = service.stateFor(session.id)
@@ -296,6 +296,7 @@ test('changing style supersedes a pending generation and rebuilds it once', asyn
   const firstPrepare = ctx.calls.find(call => call.kind === 'prepare')
 
   await service.setStyle('proactive')
+  await service.ensurePrediction(session.id)
   await waitFor(() => ctx.calls.filter(call => call.kind === 'stream').length === 2)
   await waitFor(() => service.stateFor(session.id).status === 'ready')
 
@@ -328,7 +329,7 @@ test('changing style with no suggestion present only affects later replies', asy
   assert.equal(service.stateFor(session.id).prediction.turn, 2)
 })
 
-test('a stored legacy concise preference migrates to balanced and output budget expands', async t => {
+test('a stored legacy concise preference migrates to balanced and output budget adapts', async t => {
   const home = useHome(t)
   mkdirSync(join(home, 'composer-predictions'), { recursive: true })
   writeFileSync(join(home, 'composer-predictions', 'settings.json'), JSON.stringify({ enabled: true, style: 'concise' }))
@@ -523,6 +524,7 @@ test('reasoning effort preferences persist, map to the route, and refresh the su
   assert.equal(service.diagnosticsFor().latest.resolvedReasoningEffort, 'low')
 
   assert.equal(await service.setReasoningEffort('high'), 'high')
+  await service.ensurePrediction(session.id)
   const stored = JSON.parse(readFileSync(join(home, 'composer-predictions', 'settings.json'), 'utf8'))
   assert.equal(stored.reasoningEffort, 'high')
   await waitFor(() => ctx.calls.filter(call => call.kind === 'stream').length === 2)
@@ -530,10 +532,12 @@ test('reasoning effort preferences persist, map to the route, and refresh the su
   assert.equal(ctx.calls.filter(call => call.kind === 'prepare').at(-1).config.reasoningEffort, 'high')
   assert.equal(service.diagnosticsFor().latest.resolvedReasoningEffort, 'high')
   assert.equal(service.diagnosticsFor().latest.reasoningEffort, 'high')
+  assert.equal(ctx.calls.at(-1).config.maxTokens, 2048)
   await assert.rejects(() => service.setReasoningEffort('xhigh'), TypeError)
   await assert.rejects(() => service.setReasoningEffort('turbo'), TypeError)
 
   assert.equal(await service.setReasoningEffort('max'), 'max')
+  await service.ensurePrediction(session.id)
   await waitFor(() => ctx.calls.filter(call => call.kind === 'prepare').length === 3)
   await waitFor(() => service.stateFor(session.id).status === 'ready')
   assert.equal(ctx.calls.filter(call => call.kind === 'prepare').at(-1).config.reasoningEffort, 'max')
@@ -600,7 +604,7 @@ test('ensurePrediction fills an opened older conversation on demand and respects
   const stream = ctx.calls.find(call => call.kind === 'stream')
   assert.match(stream.options.messages[0].content[0].text, /旧对话：把预览图补上/)
   assert.match(stream.options.messages[0].content[0].text, /窄窗口还没检查/)
-  assert.match(stream.options.messages[0].content[0].text, /Unfinished goal supplied by the harness/)
+  assert.equal(JSON.parse(stream.options.messages[0].content[0].text).goal.phase, 'active')
   assert.match(stream.options.messages[0].content[0].text, /旧对话也能显示下一步建议/)
   assert.equal(ctx.calls.filter(call => call.kind === 'stream').length, 1)
   assert.deepEqual(await service.ensurePrediction('old-session'), { ok: true, action: 'existing' })
@@ -631,4 +635,296 @@ test('ensurePrediction fills an opened older conversation on demand and respects
   const unsettled = startService(t, unsettledCtx)
   assert.deepEqual(await unsettled.ensurePrediction('old-session'), { ok: true, action: 'none' })
   assert.equal(unsettledCtx.calls.length, 0)
+})
+
+test('auto chooses the minimum supported rank regardless of order', () => {
+  for (const efforts of [['low','off'], ['high','minimal','none'], ['low','minimal']]) {
+    assert.equal(selectReasoningEffort({ reasoning: { efforts } }), efforts.at(-1))
+  }
+})
+
+test('late history cannot replace a newer turn or resurrect a disposed session', async t => {
+  useHome(t)
+  const ctx = makeCtx({ observeSession: observationFor(makeStoredEvents()) })
+  const service = startService(t, ctx)
+  const session = makeSession()
+  const stale = service.regenerate(session.id)
+  ctx.emit('session/event', session, { type: 'turn/start' })
+  endTurn(ctx, session, 2)
+  assert.equal((await stale).ok, false)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  assert.equal(service.stateFor(session.id).prediction.turn, 2)
+  const other = service.ensurePrediction('disposed')
+  ctx.emit('session/disposed', { id: 'disposed' })
+  await other
+  assert.equal(service.stateFor('disposed').status, 'idle')
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 1)
+})
+
+test('refresh only on demand, without retaining sessions or re-reading a dismissed turn', async t => {
+  useHome(t)
+  let reads = 0
+  const ctx = makeCtx({ observeSession: () => { reads++; return observationFor(makeStoredEvents())() } })
+  const service = startService(t, ctx)
+  for (let i = 0; i < 8; i++) {
+    await service.ensurePrediction('old' + i)
+    await waitFor(() => service.stateFor('old' + i).status === 'ready')
+  }
+  await service.setStyle('proactive')
+  await service.setReasoningEffort('high')
+  assert.equal(ctx.calls.filter(c => c.kind === 'prepare').length, 8)
+  assert.equal((await service.ensurePrediction('old2')).action, 'started')
+  await waitFor(() => service.stateFor('old2').status === 'ready')
+  assert.equal(ctx.calls.filter(c => c.kind === 'prepare').length, 9)
+  service.dismiss('old2')
+  const count = reads
+  assert.equal((await service.ensurePrediction('old2')).action, 'handled')
+  assert.equal(reads, count)
+  assert.ok([...service.diagnostics.values()].every(e => !e.session))
+})
+
+test('smart mode waits for idle demand and can exclude older sessions', async t => {
+  useHome(t)
+  const ctx = makeCtx({ observeSession: observationFor(makeStoredEvents()) })
+  const service = new PredictionService(ctx, normalizeConfig({ trigger: 'smart', predictHistory: false }))
+  service.start()
+  t.after(() => service.dispose())
+  const session = makeSession()
+  endTurn(ctx, session, 1)
+  await service.ensurePrediction('older')
+  assert.equal(ctx.calls.length, 0)
+  assert.equal((await service.ensurePrediction(session.id)).action, 'started')
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 1)
+})
+
+test('LRU cache releases expired records while retaining lightweight dedupe', async t => {
+  useHome(t)
+  const ctx = makeCtx()
+  const service = startService(t, ctx)
+  for (let i = 0; i < 65; i++) await service.generate(makeSession({ id: 's' + i }), 1)
+  assert.equal(service.entries.size, 20)
+  assert.equal(service.diagnostics.size, 60)
+  assert.equal(service.stateFor('s0').status, 'idle')
+  service.prune(Date.now() + 31 * 60000)
+  assert.equal(service.entries.size, 0)
+  assert.equal((await service.ensurePrediction('s64')).action, 'handled')
+})
+
+test('model work is capped at two concurrent calls and queued work is cancellable', async t => {
+  useHome(t)
+  const ctx = makeCtx({ stream: blockingStream({resolve(){}}) })
+  const service = startService(t, ctx)
+  for (const id of ['a','b','c','d']) endTurn(ctx, makeSession({id}))
+  await waitFor(() => ctx.calls.filter(c => c.kind === 'stream').length >= 2)
+  assert.equal(ctx.calls.filter(c => c.kind === 'prepare').length, 2)
+  service.dismiss('c')
+  service.dismiss('a')
+  await waitFor(() => ctx.calls.filter(c => c.kind === 'stream').length === 3)
+  assert.equal(ctx.calls.at(-1).options.sessionId, 'd')
+})
+
+test('an explicit goodbye costs no request, a correction still gets one', async t => {
+  useHome(t)
+  const ctx = makeCtx()
+  const service = startService(t, ctx)
+  await service.generate(makeSession({messages:[human('先这样吧。'), assistant('好的。')]}), 1)
+  assert.equal(ctx.calls.length, 0)
+  assert.equal(service.diagnosticsFor().latest.skipped, 'closed')
+  await service.generate(makeSession({id:'next', messages:[human('不用了，改成蓝色'), assistant('已更新。')]}), 1)
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 1)
+})
+
+test('a lagging history snapshot cannot displace a newer completed turn', async t => {
+  useHome(t)
+  const ctx = makeCtx({ observeSession: observationFor(makeStoredEvents()) })
+  const service = startService(t, ctx)
+  const session = makeSession()
+  endTurn(ctx, session, 2)
+  endTurn(ctx, session, 2)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  assert.equal((await service.regenerate(session.id)).reason, 'superseded')
+  assert.equal(service.stateFor(session.id).prediction.turn, 2)
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 1)
+})
+
+test('explicit output budget overrides the adaptive high setting', async t => {
+  useHome(t)
+  const ctx = makeCtx()
+  const service = startService(t, ctx, { reasoningEffort: 'high', maxOutputTokens: 600 })
+  await service.generate(makeSession(), 1)
+  assert.equal(ctx.calls[0].config.maxTokens, 600)
+  assert.ok(service.diagnosticsFor().latest.contextChars > 0)
+})
+
+test('default starts at turn end without a browser and wakes a waiting client on completion', async t => {
+  useHome(t)
+  let finish
+  const gate = new Promise(resolve => { finish = resolve })
+  const ctx = makeCtx({ stream: () => (async function* () {
+    await gate
+    yield* defaultStream({})
+  })() })
+  const service = startService(t, ctx, {reasoningEffort:'max'})
+  assert.equal(service.config.maxContextChars, 24000)
+  const session = makeSession()
+  endTurn(ctx, session, 1)
+  assert.equal(service.stateFor(session.id).status, 'pending')
+  const pending = service.waitForState(session.id, {})
+  assert.equal((await service.ensurePrediction(session.id)).action, 'existing')
+  finish()
+  assert.equal((await pending).status, 'ready')
+  assert.equal(ctx.calls[0].config.maxTokens, 4096)
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 1)
+  endTurn(ctx, session, 2)
+  const superseded = service.waitForState(session.id, {})
+  ctx.emit('session/event', session, {type:'turn/start'})
+  assert.equal((await superseded).status, 'idle')
+})
+
+test('dynamic chooses per turn, calls the model once and persists only the preference', async t => {
+  const home = useHome(t)
+  const ctx = makeCtx({ efforts: ['medium', 'max', 'low'] })
+  const service = startService(t, ctx)
+  await service.setReasoningEffort('dynamic')
+  const examples = [
+    [defaultMessages(), 'low', 'direct'],
+    [[human('帮我诊断一下。'), assistant('你那边还有其他信息吗？')], 'max', 'personal'],
+    [[human('Please clean up.'), assistant('May I permanently delete the archive?')], 'max', 'approval'],
+    [[human('选红色'), assistant('好的'), human('改为蓝色'), assistant('预览已生成。')], 'max', 'context'],
+    [[human('完成剩下的工作'), assistant('还需整理附录，尚未校对引文。')], 'max', 'choices'],
+    [[human('检查下图例'), assistant('检查好了，字号要调大吗？')], 'low', 'direct'],
+  ]
+  for (const [index, [messages, target, reason]] of examples.entries()) {
+    endTurn(ctx, makeSession({ messages }), index + 1)
+    await waitFor(() => service.stateFor('session-1').status === 'ready')
+    const latest = service.diagnosticsFor().latest
+    assert.equal(latest.reasoningEffort, 'dynamic')
+    assert.equal(latest.dynamicTarget, target)
+    assert.equal(latest.dynamicReason, reason)
+    assert.equal(latest.resolvedReasoningEffort, target)
+    assert.equal(ctx.calls.at(-1).config.maxTokens, target === 'max' ? 4096 : 1024)
+    assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, index + 1)
+  }
+  assert.equal(startService(t, makeCtx()).reasoningEffort, 'dynamic')
+  const prefs = JSON.parse(readFileSync(join(home, 'composer-predictions', 'settings.json'), 'utf8'))
+  assert.equal(prefs.reasoningEffort, 'dynamic')
+  assert.ok(!('dynamicReason' in prefs))
+  await service.setReasoningEffort('auto')
+  await service.ensurePrediction('session-1')
+  await waitFor(() => service.stateFor('session-1').status === 'ready')
+  assert.equal(service.diagnosticsFor().latest.dynamicReason, undefined)
+})
+
+test('dynamic honors unsupported levels, explicit token caps and model abstention', async t => {
+  useHome(t)
+  for (const efforts of [[], ['low','high']]) {
+    const ctx = makeCtx({ efforts, stream: () => defaultStream({}, '<<NO_PREDICTION>>') })
+    const service = startService(t, ctx, { reasoningEffort: 'dynamic', maxOutputTokens: 800 })
+    await service.generate(makeSession({ messages: [human('请分析'), assistant('What happened on your device?')] }), 1)
+    const d = service.diagnosticsFor().latest
+    assert.equal(d.skipped, 'declined')
+    assert.equal(d.dynamicTarget, 'max')
+    assert.equal(d.resolvedReasoningEffort, efforts.length ? 'high' : null)
+    assert.equal(ctx.calls[0].config.maxTokens, 800)
+    assert.equal(ctx.calls.length, 2)
+  }
+})
+
+test('dynamic routes stored goals and respects immediate local skips', async t => {
+  useHome(t)
+  const events = makeStoredEvents()
+  events.push({ type: 'goal/change', data: {goal:{objective:'Finish review',phase:'blocked'}} })
+  const ctx = makeCtx({observeSession: observationFor(events)})
+  const service = startService(t, ctx, {reasoningEffort:'dynamic'})
+  await service.ensurePrediction('historical')
+  await waitFor(() => service.stateFor('historical').status === 'ready')
+  assert.equal(service.diagnosticsFor().latest.dynamicReason, 'goal')
+  await service.generate(makeSession({messages:[human('先这样吧'),assistant('好')]}), 1)
+  assert.equal(service.diagnosticsFor().latest.skipped, 'closed')
+  assert.equal(ctx.calls.filter(c => c.kind === 'prepare').length, 1)
+})
+
+test('dynamic abstains locally for user-only answers, with explicit regeneration still available', async t => {
+  useHome(t)
+  const ctx = makeCtx({ efforts: ['low','max'] })
+  const service = startService(t, ctx, {reasoningEffort:'dynamic'})
+  const pairs = [
+    ['帮我诊断一下。','你在屏幕上看到什么？','observation'],
+    ['列出可以清理的内容','请授权永久删除本地文件？','consent'],
+    ['帮我选一台电脑','你的预算是多少元？','personal-value'],
+    ['先到这里，剩下的我自己写。','已保存草案。','closed'],
+    ['I need a new keyboard','What is your budget?','personal-value'],
+  ]
+  for (const [request, reply, reason] of pairs) {
+    const session = makeSession({messages:[human(request),assistant(reply)]})
+    endTurn(ctx, session, ctx.calls.length + 1)
+    const latest = service.diagnosticsFor().latest
+    assert.equal(latest.skipped, reason)
+    assert.equal(latest.tokens, null)
+    assert.equal(latest.canRegenerate, true)
+    assert.equal(service.stateFor(session.id).prediction, null)
+    assert.equal((await service.ensurePrediction(session.id)).action, 'handled')
+    const count = ctx.calls.length
+    service.loadHistoricalTurn = async () => ({ session,turn:latest.turn })
+    assert.equal((await service.regenerate(session.id)).action, 'started')
+    await waitFor(() => service.stateFor(session.id).status === 'ready')
+    assert.equal(ctx.calls.length, count + 2)
+    assert.equal(service.diagnosticsFor().latest.resolvedReasoningEffort, 'max')
+  }
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, pairs.length)
+})
+
+test('fixed efforts bypass the dynamic abstention logic', async t => {
+  useHome(t)
+  const ctx = makeCtx()
+  const service = startService(t, ctx, { reasoningEffort: 'low' })
+  await service.generate(makeSession({messages:[human('检查程序'),assistant('你在屏幕上看到什么？')]}), 1)
+  assert.equal(service.diagnosticsFor().latest.status, 'ready')
+})
+
+test('preview disappears on a rejection, error, dismissal or turn change', async t => {
+  useHome(t)
+  for (const outcome of ['decline','error','dismiss','turn','length','extend']) {
+    let finish
+    const gate = new Promise(r => { finish = r })
+    const ctx = makeCtx({ stream: () => (async function* () {
+      yield {type:'text-delta', text:'检查显示效果。'}
+      await gate
+      if (outcome === 'error') throw new Error('test')
+      if (outcome === 'decline') yield {type:'text-delta', text:'<<NO_PREDICTION>>'}
+      if (outcome === 'extend') yield {type:'text-delta', text:'再检查功能。'}
+      yield {type:'finish',reason:{kind:outcome === 'length' ? 'max-tokens' : 'stop'}}
+    })() })
+    const service = startService(t, ctx)
+    const session = makeSession()
+    const run = service.generate(session,1)
+    const state = await service.waitForState(session.id,{},true)
+    assert.equal(state.status,'preview')
+    if (outcome === 'dismiss') service.dismiss(session.id, state.prediction.id)
+    if (outcome === 'turn') ctx.emit('session/event',session,{type:'turn/start'})
+    finish()
+    await run
+    const final = service.stateFor(session.id,true)
+    if (outcome === 'extend') assert.equal(final.prediction.text,'检查显示效果。再检查功能。')
+    else assert.equal(final.prediction,null)
+  }
+})
+
+test('a provider timeout removes the preview and cannot produce an editable suggestion', async t => {
+  useHome(t)
+  const ctx = makeCtx({ stream: ({signal}) => (async function* () {
+    yield {type:'text-delta', text:'再检查一次。'}
+    await new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}))
+  })() })
+  const service = startService(t, ctx, {timeoutMs:1000})
+  const session = makeSession()
+  endTurn(ctx,session,1)
+  const draft = await service.waitForState(session.id,{},true)
+  assert.equal(draft.status,'preview')
+  const final = await service.waitForState(session.id,{})
+  assert.equal(final.status,'error')
+  assert.equal(service.diagnosticsFor().latest.status,'timeout')
+  assert.equal(service.stateFor(session.id,true).prediction,null)
+  assert.equal(service.accept(session.id,draft.prediction.id).ok,false)
 })

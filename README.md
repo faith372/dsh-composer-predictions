@@ -16,155 +16,103 @@ expands the full prediction as a multi-line preview; leaving or blurring
 collapses it back to the three-line summary. Expansion is preview-only and
 never changes the draft or accepts the prediction.
 
-Opening an **older conversation** also gives it a prediction: when its composer
-is idle and empty, the Host reconstructs the latest settled exchange read-only
-from the stored Session log (no Agent activation, no Session write) and asks
-for one suggestion. A turn already tried, accepted, or dismissed in this app run
-is not generated again automatically; **Regenerate** in Settings can refresh it
-explicitly.
+## Prediction behavior in 0.11.0
 
-In **Settings → General → Composer predictions** you can:
+The default **immediate** trigger starts prediction as soon as a top-level
+reply finishes, even when the composer is hidden or you have started typing.
+Only an idle, empty composer displays the result. No unsent draft is sent to
+the prediction model. A browser waiting on a pending prediction holds one
+state request open for up to 1.5 seconds. Completion or cancellation wakes it
+immediately. All reasoning modes can display a provisional single sentence
+after 12 ms without additional text when the line ends with punctuation
+and already passes normalization. The gray text appears without a fade.
+A later delta, cancellation or failure may retract the preview. Tab waits
+for a successful stop and matching final text. If the text changed, press
+Tab again after reviewing the updated suggestion. Screen readers announce
+only the final suggestion. Diagnostics still report the full generation time.
 
-- switch predictions off;
-- choose a prediction style: **Balanced** (the natural mix) or **Proactive**
-  (concrete next actions);
-- choose the **prediction reasoning effort**: **Auto** (least expensive offered
-  level, the previous behaviour), **Low**, **Medium**, **High**, or **Max**; the
-  choice is mapped to the nearest effort the active model supports;
-- inspect the **latest prediction** diagnostics — status (ready, accepted,
-  dismissed, generating, skipped with reason, failed, timed out, superseded,
-  cancelled), elapsed time, provider usage in tokens, routing/style/effort
-  metadata, and a short preview — and press **Regenerate** to rebuild it from
-  the session's latest settled history.
+Older conversations and preference refreshes use an 80 ms delay
+to avoid starting work during rapid navigation. The optional **smart** trigger
+uses the same idle check for live replies.
 
-Proactive style (and the shared unfinished-work focus) is instructed to scan the
-thread for loose ends — deferred or optional follow-ups, unanswered questions,
-choices left open, incomplete or unverified parts, and any unfinished harness
-goal supplied with the transcript — and make the single highest-value unfinished
-item the subject of the prediction instead of a bare acknowledgement such as
-“sounds good” or “it works now”. A stored legacy `concise` preference from
-earlier versions migrates to `balanced`.
+Under **Settings → General → Composer predictions** you can
 
-## How it works
+- Choose **Natural** for a brief message in your recent voice, **Balanced** for
+  likely follow-ups, or **Proactive** for a concrete unfinished task.
+- Turn off automatic prediction in older conversations. When this is off, only
+  conversations with a completed turn observed by this Host are eligible for
+  automatic prediction. Explicit regeneration remains available.
+- Choose Auto, Dynamic, Low, Medium, High or Max reasoning. Auto selects the lowest
+  recognized rank. An unknown vocabulary falls back to provider order.
+- Review the latest run across sessions, its model, elapsed time, serialized
+  context length and reported token usage. Regenerate targets that run’s
+  session. Character counts exclude the system prompt and are not token counts.
 
-- **Host half** listens for `turn/end` on top-level Sessions. When a turn
-  completes normally, it builds a small transcript from the Session's visible
-  conversation — human prompts (`source.kind === 'user'`) and assistant text
-  only, never the system prompt, tool calls, tool output, or attachments — plus
-  an unfinished goal objective/phase if the session has one (treated as
-  untrusted data). It makes one auxiliary model call on the Session's own route
-  by default, at the selected reasoning effort.
-- The reply is normalized to one natural logical line of up to 500 characters
-  (or skipped with a diagnostic reason when the model answers
-  `<<NO_PREDICTION>>`, returns empty/oversized/unusable output, or stops for
-  length), kept in Host memory, and served to the browser through
-  `GET /api/dsh-composer-predictions/state?sessionId=…`.
-- **Older conversations**: when a composer becomes idle on a Session with no
-  active entry, the browser sends `POST /api/dsh-composer-predictions/ensure`.
-  The Host reads the live-or-persisted log through `sessionQuery` without
-  activating its Agent, reconstructs the visible surface (including compaction
-  replacements and the latest settled completed turn), and generates once. The
-  same path reads the latest route from `request/header` and the unfinished goal
-  from `goal/change` events. Subagent sessions, running turns, and unsettled or
-  invisible tails are skipped. Automatic ensure is deduplicated per turn.
-- **Diagnostics and regeneration**: every attempt keeps an in-memory diagnostic
-  record (latest 60 sessions). `GET /api/dsh-composer-predictions/diagnostics`
-  returns the latest run across sessions; the Settings dialog polls it only
-  while mounted. `POST /api/dsh-composer-predictions/regenerate` reloads the
-  latest settled history for that session and starts a fresh call, superseding
-  any current suggestion/pending call; it refuses while the feature is off,
-  the session is running, or no settled reply is available.
-- **Browser half** renders the suggestion through the built-in composer slots:
-  `conversation.input.placeholder` paints the ghost text with the composer's own
-  typography and wraps it in place (3-line summary at rest, full expand on
-  hover/focus, bounded by the composer's own 14-line scroll cap),
-  `settings.general.group` adds the enable switch, style and reasoning-effort
-  selectors plus the diagnostics panel, and a headless controller registered in
-  `conversation.composer.dock` binds Tab (accept), Esc (dismiss), polls state,
-  and requests on-demand predictions without drawing any visible row.
-- A new turn, accepting, dismissing, or turning the feature off clears the
-  suggestion; a superseded generation is aborted. Typing or attaching a file
-  only hides the suggestion while the draft is non-empty: it is not consumed
-  server-side and returns when the composer is empty again.
-- Style and reasoning-effort preferences only change the guidance/controls of
-  the prediction call; privacy, route selection, caps, and skip rules are
-  shared. Saving a different style or effort rebuilds a ready or pending
-  suggestion from the same completed reply, so it refreshes immediately instead
-  of disappearing while idle. Changing either with no suggestion present only
-  affects the next prediction.
+### Dynamic reasoning
 
-## Where it appears
+Select **Dynamic** under General → Composer predictions → Prediction reasoning
+effort. Auto keeps its existing lowest-supported policy. Dynamic evaluates the
+same bounded visible transcript locally on every prediction, including restored
+sessions and manual regeneration. There is no separate classification request.
 
-| Surface | What you see |
-|---|---|
-| Composer (empty, idle, new or older conversation) | Gray predicted message for your next reply — the only visible surface. Wraps to a 3-line summary at rest; hover the input or focus the composer to expand the full preview. Press **Tab** to accept as an editable draft; press **Esc** to dismiss |
-| Settings → General | "输入框预测 / Composer predictions" group with the enable switch, Balanced / Proactive style selector, reasoning-effort selector (Auto / Low / Medium / High / Max), latest-prediction diagnostics with token usage and elapsed time, a **Regenerate** action, and retry actions when settings or diagnostics cannot be read or saved |
+- Direct follow-ups, a single unfinished item, settled choices and clear
+  instructions usually target Low. Repeated gap words in one clause and a
+  proposed next step do not count as separate tasks. Conflicting instructions,
+  multiple constraints across turns, ambiguous references, approval questions
+  and multiple open tasks can still select Max.
+- Dynamic may abstain locally when the human has explicitly ended the task,
+  or a reply asks for personal observations, a private amount or authorization
+  that the conversation cannot supply. A local skip makes no provider call.
+  Diagnostics show the reason. Explicit Regenerate bypasses this early exit
+  and uses Max for these questions. The model may independently decline.
+- Heuristics recognize common Chinese and English wording. They can miss or
+  overestimate complexity. The model may still abstain on any turn.
+- Diagnostics show the target, reason and actual model effort. If a route
+  lacks the target, the usual supported-level mapping applies. Models without
+  effort controls keep their defaults. Dynamic uses the target’s output budget
+  unless a fixed token cap is configured.
+- Only the mode is saved. Each turn is classified afresh. Changing the mode
+  never changes the conversation model or sends an unsaved draft.
 
-No keycap, "accept prediction" label, close button, pending row, or other
-separate hint is drawn below or around the composer. A visually hidden
-`role="status"` live region still announces a ready prediction to assistive
-technology.
+### Request scope and cost
 
-## Limits
+Each prediction makes one extra model request on the conversation route or
+the configured provider/model pair. If the conversation route is unavailable,
+the Host can use its default model. Smart mode waits for a browser request
+before building the transcript. Changing style or reasoning invalidates
+outstanding suggestions. Idle composers request replacements on demand.
+The Host runs at most two predictions concurrently. Explicit closing phrases
+such as “先这样吧” skip automatic generation locally. The model can abstain with
+`<<NO_PREDICTION>>`. A suggestion is never sent as a message automatically.
 
-- One extra model call per completed top-level turn, plus one on-demand call when
-  an older conversation with a settled reply is first opened (or when the user
-  presses **Regenerate**). Automatic ensure does not repeat a turn already
-  attempted, accepted, or dismissed in the same Host lifetime. Sessions with no
-  visible assistant reply (tool-only steps, failures, cancellations), subagent
-  sessions, and unsettled tails are skipped.
-- **Auto** reasoning keeps the least expensive effort offered by the route.
-  Explicit Low / Medium / High / Max map to the exact supported level or the
-  nearest supported level (lower on ties); **Max** selects the highest offered.
-  The diagnostics panel shows the resolved effort alongside the selected one.
-  Higher efforts usually cost more latency and tokens.
-- Switching style or reasoning effort while ready or pending suggestions exist
-  aborts the old auxiliary calls and rebuilds them under the new settings
-  (normally one extra call for the current reply). Switching with no suggestion
-  presented makes no request.
-- Accepting and dismissing are keyboard-only: **Tab** accepts and **Esc**
-  dismisses while focus is in the composer. The gray ghost text itself is a
-  non-interactive placeholder — clicking it just focuses the composer (which
-  expands the preview), it does not accept the prediction.
-- The expanded preview stays inside the host composer's own height limit
-  (`--dsh-composer-text-max-height`, 14 lines); longer predictions scroll with
-  the composer rather than covering the toolbar or conversation.
-- Predictions are hidden while the agent is running, while the composer has
-  text or attachments, or while a command/Plan draft is active. Typing or
-  attaching something is temporary: the ready suggestion (or an in-flight
-  generation) is not cancelled by the client, so clearing the draft brings it
-  back. Plan mode keeps its own placeholder, so a suggestion never hides the
-  plan prompt.
-- The suggestion, diagnostics, and ensure/handled markers live only in Host
-  memory; they are never appended to the Session log and are lost on Host
-  restart. The prediction itself is not persisted, so reopening an old
-  conversation after a restart can generate it again on demand. Diagnostics
-  keep the latest 60 attempted sessions for this app run.
-- Settings, style, and reasoning effort are stored in
-  `<DSH home>/composer-predictions/settings.json`, not in the profile patch.
-- Token diagnostics use the provider's `usage` stream chunk. Input is the billed
-  input (uncached + cache read/write), output is the model output, and total is
-  the provider total when present, otherwise input + output. Routes that report
-  no usage show “not reported”.
-- The preview wraps and expands instead of ellipsizing to one line: at rest it
-  shows up to 3 lines, and hover/focus reveals the complete wrapped prediction
-  within the composer's 14-line scroll cap. The prompt asks for a natural
-  sentence (Proactive may go longer when a next step needs specifics), the
-  default output budget is 1024 tokens, and the hard safety cap is 500
-  characters so a richer actionable suggestion is not thrown away. Pressing Tab
-  inserts the full predicted text as the editable draft. Inside the
-  16k-character transcript budget the newest suggestion is clipped while
-  keeping room for the human prompt that preceded the reply.
-- Model or network failures remain silent in the composer by design (the feature
-  is an ambient hint): a suggestion simply does not appear for that turn. The
-  Settings diagnostics panel records the failure stage/message, and
-  **Regenerate** retries on demand.
-- Accepted/dismissed suggestions are suppressed by prediction id for three
-  seconds so an already in-flight poll cannot flash the same one back.
-- Older-conversation reconstruction folds only human-visible user/assistant
-  messages, `request/header` routes, and `goal/change` metadata from the Session
-  log. It never includes tool output, system prompts, or attachments, and never
-  makes a historical Session live.
+The serialized JSON contains direct human text, visible assistant text and
+optional unfinished goal metadata. It excludes system prompts, reasoning
+blocks, tool messages and attachment blocks. The full visible transcript is preserved when it fits. Otherwise the latest
+human request and final reply take priority, with room for recent context.
+Long messages retain the beginning and end. The default character limit
+includes JSON escaping and goal metadata. Suggestions have a 500-character
+hard limit, with shorter targets in each style.
+
+### Lifecycle
+
+- The Host listens for turn boundaries. Stored history is read through
+  `sessionQuery` without activating the Agent or writing to the session.
+  In-flight history reads are invalidated by newer reads, turn changes,
+  consumption, settings changes and disposal.
+- Active suggestions use a 20-entry LRU cache, swept every minute after 30
+  minutes of inactivity. The Host keeps lightweight handled markers for up to
+  256 sessions and diagnostics for up to 60. These are in memory only. After
+  eviction or restart an older conversation may be evaluated again.
+- The browser uses the composer placeholder and dock slots. Tab is accepted
+  only for the focused editor with a rendered suggestion. The Host verifies
+  the prediction ID and the client rechecks focus and draft state before
+  inserting text. No global keyboard shortcuts are added.
+- State, settings and diagnostics are served under
+  `/api/dsh-composer-predictions`. The browser posts to `ensure`, `accept`,
+  `dismiss`, `regenerate` and `settings`. Model errors stay in diagnostics.
+- Preferences are stored in `<DSH home>/composer-predictions/settings.json`.
+  Existing style and reasoning preferences are preserved. Legacy `concise`
+  values fall back to Balanced.
 
 ## Install
 
@@ -181,17 +129,21 @@ The row accepts ordinary configuration in `cordis.patch.yml` (defaults shown):
 - id: composer-predictions
   config:
     enabled: true             # initial default until the in-app switch is used
-    maxOutputTokens: 1024     # accepted range: 32–4096
+    trigger: immediate        # immediate | smart (wait for idle composer)
+    predictHistory: true      # allow automatic prediction in older conversations
+    # maxOutputTokens: 1024    # optional fixed budget, 32–4096
     timeoutMs: 20000
-    maxContextChars: 16000
+    maxContextChars: 24000
     provider: ''              # empty = use the Session's own provider
     model: ''                 # empty = use the Session's own model
-    style: balanced           # initial default: balanced | proactive
-    reasoningEffort: auto     # initial default: auto | low | medium | high | max
+    style: balanced           # initial default: natural | balanced | proactive
+    reasoningEffort: auto     # initial default: auto | dynamic | low | medium | high | max
 ```
 
-The in-app switch, style, and reasoning effort override these defaults once
-saved.
+Omitting `maxOutputTokens` allows 1024 tokens for Auto/Low/Medium,
+2048 for High and 4096 for Max. These are ceilings, not billed amounts. A fixed
+configuration overrides the adaptive limit. Saved in-app preferences override
+the initial switch, history, style and reasoning values.
 
 ## Tests
 
@@ -201,12 +153,7 @@ The package has no build step. With a Node.js 22+ runtime:
 npm test
 ```
 
-The 40 tests cover prompt privacy/clipping and unfinished-goal/unfinished-work
-guidance, output normalization and skip classification, read-only history
-reconstruction (settled-turn checks, compaction replacements, goals), Host
-lifecycle (completed/failed/subagent turns, aborts, disable, persistence, route
-fallback), style/effort refresh (ready, pending, no-suggestion cases), effort
-mapping and fallbacks, provider token usage, diagnostics and regeneration,
-on-demand ensure for older conversations (including dedupe/handled/regenerate
-behavior), legacy migration, expanded output limits, and the HTTP
-state/settings/accept/dismiss/diagnostics/ensure/regenerate routes.
+The tests use temporary preferences, simulated model streams and browser
+slots. They cover prompt selection, history reconstruction, stale reads,
+concurrency limits, settings, diagnostics, cache eviction, keyboard isolation
+and the HTTP routes. No live model credentials are required.

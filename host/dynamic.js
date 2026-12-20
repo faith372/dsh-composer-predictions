@@ -1,0 +1,84 @@
+/**
+ * Local effort selection over the same bounded, visible JSON that will be
+ * sent to the model. No drafts, user profile, extra request or prompt change.
+ * Patterns are hints for allocating reasoning, never permission to act.
+ */
+const QUESTION = /[?？]|请(?:提供|告诉|确认|选择|决定)|能否|是否|\b(?:please (?:share|provide|confirm)|let me know)\b/iu
+const APPROVAL = /授权|永久|删除|覆盖|清空|付款|支付|转账|下单|上传|发布|推送|部署|公开|发送给|\b(?:authori[sz]e|delete|wipe|overwrite|publish|pay|purchase|upload|deploy|push|share publicly)\b/iu
+const PERSONAL = /多少|哪(?:个|条|种|一)|什么|报错|显示|看到|截图|预算|偏好|你的|你那边|实测|测得|实际结果|联系方式|\b(?:your|did you|do you see|what happened|how much|which|screenshot|error message|budget)\b/iu
+const REVISION = /改主意|改成|改为|不再|换成|取消之前|以.+?为准|最终用|纠正|说错|重新选|不是.+?而是|\b(?:instead|actually|changed my mind|correction|ignore my previous)\b/iu
+const LIMIT = /只能|只要|只做|只看|只读|先不|不要|别动|不用改|保持|不得|必须|禁止|不允许|仅限|仅需|\b(?:only|without|never|must|do not|don't|keep|no deployment)\b/iu
+// A standing instruction can contain a second required action that is absent
+// from a short follow-up (for example, review AND document every change).
+const STANDING = /(?:以后|每当|每次|今后|从现在起|接下来都|一律|始终|务必|\b(?:always|whenever|every time|from now on)\b)/iu
+const REFERENCE = /^(?:继续|照做|就这个|按之前的|按你说的|好|可以|下一步|go ahead|continue|that one|do it|yes|ok)[。.!！\s]*$/iu
+const OPEN = /待办|仍需|还需|尚未|未完成|还没|有待|待确认|待处理|待补|未验证|\b(?:pending|todo|remaining|not yet|still need|untested|unverified)\b/iu
+const ALTERNATIVES = /还是|或者|二选一|\bor\b/iu
+const FIRM_CHOICE = /(?:最终|确定|决定|就)(?:选|用|按|采用)|\b(?:my final choice|i(?:'ve| have) decided|go with)\b/iu
+const STOP = /(?:不(?:用|需要|要)再?(?:给我)?(?:提供|给出)?(?:后续)?(?:建议|推荐|跟进|追问)|(?:先到这里|到此为止)(?:[，,。.!！]\s*(?:剩下|后面|接下来|其余).{0,30}(?:自己|我来).*)?|no (?:more |further )?(?:suggestions|follow[- ]?ups))[\s。.!！]*$/iu
+const OBSERVATION = /(?:你|您|现场|设备|屏幕).{0,45}(?:看到|显示|出现|弹出|测得|测到|报了).{0,18}(?:什么|多少|哪|几|如何)|(?:什么|哪条|哪个).{0,18}(?:错误|报错|提示).{0,18}(?:看到|显示|出现)|\bwhat (?:error |message |value )?(?:do|did|can) you (?:see|get|measure)\b/iu
+const AMOUNT = /(?:你|您|预算|上限|最多|愿意|能付|能接受).{0,32}(?:多少(?:元|钱|美元)|预算是多少|多少钱)|\b(?:what(?:'s| is) your budget|how much (?:can|would|will) you)\b/iu
+const CONSENT = /(?:你|您).{0,10}(?:授权|批准|同意|确认执行)|(?:请|需要).{0,10}(?:授权|批准)|\b(?:do you authori[sz]e|which .{0,24}do you approve)\b/iu
+const RESTRICTED = /只读|禁止|别动|不要(?:直接)?(?:改|修改|写|删|发|传|推|部署)|先别(?:删|发|改|写)|\b(?:read.only|no (?:deployment|publishing|changes|upload)|do not (?:deploy|push|publish|delete|change))\b/iu
+
+// Count distinct clauses reporting unfinished work. A suggested next step
+// after one gap is not a second gap. Completed list items are not gaps.
+function multipleOpenItems(reply) {
+  const parts = reply.split(/[，,。；;！!？?\n]+|[.]\s+/u)
+  let open = 0
+  for (const part of parts) {
+    if (OPEN.test(part) && ++open >= 2) return true
+  }
+  return open > 0 && /(?:待办|未完成|待处理|remaining|todo)\s*[:：]/iu.test(reply)
+    && (reply.match(/^[ \t]*(?:[-*•]|\d+[.)、])\s+/gmu) ?? []).length >= 2
+}
+
+// Automatic abstention is separate from the target used by Regenerate.
+// Limit it to explicit opt-outs and questions that require the user's own
+// facts or consent. Never suppress a correction or a clear prior instruction.
+function localSkip(last, tail, question, recent) {
+  if (STOP.test(last.slice(-240))) return 'closed'
+  if (!question || FIRM_CHOICE.test(last) || RESTRICTED.test(last)) return null
+  const evidence = recent.map(m => m.text.slice(-1200)).join('\n')
+  if (CONSENT.test(question) && APPROVAL.test(tail)) return 'consent'
+  if (OBSERVATION.test(question) && !/(?:报错|错误码|显示|看到了|error|i see)[：: ]?\s*[A-Za-z0-9\u4e00-\u9fff]/iu.test(evidence)) return 'observation'
+  if (AMOUNT.test(question) && !/\d|[一二三四五六七八九十百千万]+元/u.test(evidence)) return 'personal-value'
+  return null
+}
+
+export function chooseDynamicEffort(input) {
+  const { messages, goal } = JSON.parse(input)
+  const recent = messages.filter(m => m.role === 'user').slice(-3)
+  const last = recent.at(-1)?.text.trim() ?? ''
+  const reply = messages.at(-1)?.text ?? ''
+  const tail = reply.slice(-800)
+  const question = tail.split(/[。！!\n]|[.]\s+/u).findLast(part => QUESTION.test(part)) ?? ''
+  const skip = localSkip(last, tail, question, recent)
+  if (skip) {
+    const reason = skip === 'consent' ? 'approval' : skip === 'closed' ? 'context' : 'personal'
+    return { target: 'max', reason, skip }
+  }
+  if (goal?.phase === 'blocked' || goal?.phase === 'paused') return { target: 'max', reason: 'goal' }
+  const needsApproval = question && (APPROVAL.test(question) || CONSENT.test(question))
+  const personal = question && PERSONAL.test(question)
+  const multiple = multipleOpenItems(reply)
+  const revised = recent.length > 1 && REVISION.test(last.slice(-1200))
+  const constraints = recent.filter(m => LIMIT.test(m.text)).length
+  const standing = recent.slice(0, -1).some(m => STANDING.test(m.text)
+    && (LIMIT.test(m.text) || /并|再|还要|同时|以及|先.+?后|\b(?:and|then|before|after)\b/iu.test(m.text.slice(-1200))))
+  const dependent = recent.length > 1 && /按(?:上次|之前|前面|原来)|前提|沿用|在此基础上|as before|previous (?:instructions|constraints)/iu.test(last)
+  const oneGap = !multiple && OPEN.test(tail)
+  const choice = question && ALTERNATIVES.test(question)
+
+  if (personal && !needsApproval) return { target: 'max', reason: 'personal' }
+  if (needsApproval && !(oneGap && RESTRICTED.test(last))) return { target: 'max', reason: 'approval' }
+  if (multiple || (choice && !FIRM_CHOICE.test(last))) return { target: 'max', reason: 'choices' }
+  if (last.length > 1200 || (reply.length > 4000 && (question || LIMIT.test(last)))) {
+    return { target: 'max', reason: 'long' }
+  }
+  if (standing || dependent || constraints >= 2 || (revised && !FIRM_CHOICE.test(last))
+    || (recent.length > 1 && REFERENCE.test(last) && !oneGap)) {
+    return { target: 'max', reason: 'context' }
+  }
+  return { target: 'low', reason: 'direct' }
+}

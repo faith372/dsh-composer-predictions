@@ -14,11 +14,13 @@
  *  - Settings can read the latest run's status, elapsed time, token usage, and
  *    explicitly regenerate that suggestion.
  */
+import { chooseDynamicEffort } from './dynamic.js'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
+  DEFAULT_CONTEXT_CHARS,
   DEFAULT_STYLE,
   STYLE_IDS,
   buildPredictionInput,
@@ -26,10 +28,11 @@ import {
   normalizePrediction,
   normalizeStyle,
   predictionRejectionReason,
+  sentencePreview,
 } from './prompt.js'
 import { applyGoalChange, extractGoalFromEvents, reconstructTranscript } from './history.js'
 
-export const REASONING_EFFORT_IDS = Object.freeze(['auto', 'low', 'medium', 'high', 'max'])
+export const REASONING_EFFORT_IDS = Object.freeze(['auto', 'low', 'medium', 'high', 'max', 'dynamic'])
 export const DEFAULT_REASONING_EFFORT = 'auto'
 
 /** Coerce a stored/config value into a supported prediction reasoning preference. */
@@ -39,9 +42,11 @@ export function normalizeReasoningEffort(value) {
 
 const DEFAULT_CONFIG = Object.freeze({
   enabled: true,
+  trigger: 'immediate',
+  predictHistory: true,
   maxOutputTokens: 1024,
   timeoutMs: 20000,
-  maxContextChars: 16000,
+  maxContextChars: DEFAULT_CONTEXT_CHARS,
   provider: '',
   model: '',
   style: DEFAULT_STYLE,
@@ -67,6 +72,7 @@ function readStoredSettings() {
     if (!existsSync(file)) return {}
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
     return {
+      predictHistory: typeof parsed?.predictHistory === 'boolean' ? parsed.predictHistory : undefined,
       enabled: typeof parsed?.enabled === 'boolean' ? parsed.enabled : undefined,
       style: STYLE_IDS.includes(parsed?.style) ? parsed.style : undefined,
       reasoningEffort: REASONING_EFFORT_IDS.includes(parsed?.reasoningEffort) ? parsed.reasoningEffort : undefined,
@@ -76,12 +82,12 @@ function readStoredSettings() {
   }
 }
 
-/** Persist preferences atomically. @param settings - complete stored preference triple. */
-function writeStoredSettings({ enabled, style, reasoningEffort }) {
+/** Persist preferences atomically. @param settings - complete stored preferences. */
+function writeStoredSettings({ enabled, style, reasoningEffort, predictHistory }) {
   const file = settingsPath()
   mkdirSync(dirname(file), { recursive: true })
   const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, JSON.stringify({ enabled, style, reasoningEffort }, null, 2), 'utf8')
+  writeFileSync(temporary, JSON.stringify({ enabled, style, reasoningEffort, predictHistory }, null, 2), 'utf8')
   renameSync(temporary, file)
 }
 
@@ -97,6 +103,9 @@ export function normalizeConfig(raw) {
   const source = raw !== null && typeof raw === 'object' ? raw : {}
   return Object.freeze({
     enabled: typeof source.enabled === 'boolean' ? source.enabled : DEFAULT_CONFIG.enabled,
+    trigger: source.trigger === 'smart' ? 'smart' : DEFAULT_CONFIG.trigger,
+    predictHistory: typeof source.predictHistory === 'boolean' ? source.predictHistory : DEFAULT_CONFIG.predictHistory,
+    adaptiveOutput: source.maxOutputTokens == null,
     maxOutputTokens: intInRange(source.maxOutputTokens, DEFAULT_CONFIG.maxOutputTokens, 32, 4096),
     timeoutMs: intInRange(source.timeoutMs, DEFAULT_CONFIG.timeoutMs, 1000, 120000),
     maxContextChars: intInRange(source.maxContextChars, DEFAULT_CONFIG.maxContextChars, 1000, 60000),
@@ -145,10 +154,10 @@ export function selectReasoningEffort(model, preference = DEFAULT_REASONING_EFFO
   const ids = supportedEffortIds(model)
   if (ids.length === 0) return undefined
   if (preference !== 'low' && preference !== 'medium' && preference !== 'high' && preference !== 'max') preference = 'auto'
-  if (preference === 'auto') {
-    return ids.find(id => /^(?:off|none|disabled|minimal|low)$/i.test(id)) ?? ids[0]
-  }
   const ranked = ids.map(id => ({ id, rank: effortRank(id) })).filter(entry => entry.rank !== null)
+  if (preference === 'auto') {
+    return ranked.reduce((best, entry) => !best || entry.rank < best.rank ? entry : best, null)?.id ?? ids[0]
+  }
   if (ranked.length === 0) {
     const at = preference === 'max' ? ids.length - 1
       : preference === 'high' ? Math.max(0, Math.ceil((ids.length - 1) * 0.75))
@@ -219,6 +228,7 @@ export class PredictionService {
     this.ctx = ctx
     this.config = config
     const stored = readStoredSettings()
+    this.predictHistory = stored.predictHistory ?? config.predictHistory
     this.enabled = stored.enabled === undefined ? config.enabled : stored.enabled
     this.style = normalizeStyle(stored.style === undefined ? config.style : stored.style)
     this.reasoningEffort = normalizeReasoningEffort(stored.reasoningEffort === undefined ? config.reasoningEffort : stored.reasoningEffort)
@@ -231,7 +241,10 @@ export class PredictionService {
     this.handled = new Map()
     /** Cached unfinished goal per session; null means known-none. */
     this.goals = new Map()
-    this.ensuring = new Set()
+    this.reads = new Map()
+    this.live = new Map()
+    this.activeCalls = 0
+    this.queue = new Set()
     this.disposed = false
     /** @type {Array<() => void>} */
     this.offs = []
@@ -239,6 +252,8 @@ export class PredictionService {
 
   /** Subscribe to session lifecycle. */
   start() {
+    this.sweep = setInterval(() => this.prune(), 60000)
+    this.sweep.unref?.()
     this.offs.push(this.ctx.on('session/event', (session, event) => {
       try {
         this.onSessionEvent(session, event)
@@ -251,7 +266,8 @@ export class PredictionService {
         const sessionId = session?.id
         if (typeof sessionId === 'string') {
           this.busy.delete(sessionId)
-          this.handled.delete(sessionId)
+          this.live.delete(sessionId)
+          this.reads.delete(sessionId)
           this.goals.delete(sessionId)
         }
         this.invalidate(sessionId, 'disposed')
@@ -271,7 +287,9 @@ export class PredictionService {
     this.busy.clear()
     this.handled.clear()
     this.goals.clear()
-    this.ensuring.clear()
+    clearInterval(this.sweep)
+    this.reads.clear()
+    this.live.clear()
     for (const off of this.offs.splice(0)) {
       try { off?.() } catch { /* contained */ }
     }
@@ -292,27 +310,76 @@ export class PredictionService {
     } catch { /* optional */ }
   }
 
+  remember(map, id, value) {
+    map.delete(id)
+    map.set(id, value)
+    if (map.size > 256) map.delete(map.keys().next().value)
+  }
+
+  prune(now = Date.now()) {
+    for (const [id, entry] of this.entries) {
+      if (now - entry.accessedAt >= 30 * 60000 || this.entries.size > 20) this.invalidate(id, 'expired')
+    }
+  }
+
+  // A waiting task receives a slot directly from its predecessor. Cancellation
+  // removes it immediately, even if both providers are still busy.
+  async acquire(signal) {
+    if (this.activeCalls < 2) {
+      this.activeCalls++
+      return
+    }
+    await new Promise((resolve, reject) => {
+      const release = () => {
+        signal.removeEventListener('abort', cancel)
+        resolve()
+      }
+      const cancel = () => {
+        this.queue.delete(release)
+        reject(signal.reason)
+      }
+      this.queue.add(release)
+      signal.addEventListener('abort', cancel, { once: true })
+    })
+  }
+
+  release() {
+    const next = this.queue.values().next().value
+    if (!next) { this.activeCalls--; return }
+    this.queue.delete(next)
+    next()
+  }
+
   /** Consume a durable turn boundary and goal changes. */
   onSessionEvent(session, event) {
     if (this.disposed || session === undefined || event === undefined) return
     if (event.type === 'goal/change') {
       if (typeof session.id === 'string') {
-        this.goals.set(session.id, applyGoalChange(this.goals.get(session.id) ?? null, event.data))
+        this.remember(this.goals, session.id, applyGoalChange(this.goals.get(session.id) ?? null, event.data))
       }
       return
     }
+    const id = session.id
+    if (!id || (event.type !== 'turn/start' && event.type !== 'turn/end')) return
+    const turn = event.data?.turn
+    if (event.type === 'turn/end' && Number.isInteger(turn) && this.live.get(id)?.turn === turn) return
+    this.reads.delete(id)
+    this.live.delete(id)
+    this.handled.delete(id)
+    this.invalidate(id, 'superseded')
     if (event.type === 'turn/start') {
-      if (typeof session.id === 'string') this.busy.add(session.id)
-      this.invalidate(session.id, 'superseded')
+      this.busy.add(id)
       return
     }
-    if (event.type !== 'turn/end') return
-    if (typeof session.id === 'string') this.busy.delete(session.id)
-    this.invalidate(session.id, 'superseded')
-    if (!this.enabled) return
-    if (event.data?.reason?.kind !== 'completed') return
-    if (session.header?.origin === 'subagent') return
-    // The host owns browser-only state; a side/rewind/ordinary thread can all be predicted.
+    this.busy.delete(id)
+    if (event.data?.reason?.kind !== 'completed' || session.header?.origin === 'subagent') {
+      this.remember(this.handled, id, turn)
+      return
+    }
+    // Smart mode defers even transcript construction until an idle composer
+    // asks. Weak references never keep a full session alive.
+    this.remember(this.live, id, { turn, ref: new WeakRef(session) })
+    if (!this.enabled || this.config.trigger !== 'immediate') return
     void this.generate(session, event.data.turn).catch(error => {
       this.warn('prediction task failed before it could start', error)
     })
@@ -325,6 +392,7 @@ export class PredictionService {
     if (entry === undefined) return
     this.entries.delete(sessionId)
     this.abortEntry(entry, reason)
+    delete entry.controller
     if (entry.outcome === 'pending' || entry.outcome === 'ready') {
       entry.outcome = reason === 'disabled' || reason === 'disposed' ? 'cancelled' : 'superseded'
       if (typeof entry.completedAt !== 'number') entry.completedAt = Date.now()
@@ -332,6 +400,7 @@ export class PredictionService {
   }
 
   abortEntry(entry, reason) {
+    this.wakeWaiters(entry)
     if (entry.controller !== undefined && !entry.controller.signal.aborted) {
       try { entry.controller.abort(new Error(reason)) } catch { /* contained */ }
     }
@@ -370,7 +439,7 @@ export class PredictionService {
     try {
       if (typeof session.snapshotEvents === 'function') goal = extractGoalFromEvents(session.snapshotEvents())
     } catch { /* metadata is optional */ }
-    this.goals.set(sessionId, goal)
+    this.remember(this.goals, sessionId, goal)
     return goal
   }
 
@@ -389,10 +458,10 @@ export class PredictionService {
    * @param {any} session - live Session, or a read-only snapshot adapter.
    * @param {number} turn - turn number that just ended.
    */
-  async generate(session, turn) {
+  async generate(session, turn, manual = false) {
     const sessionId = session?.id
-    if (this.disposed || typeof sessionId !== 'string' || sessionId === '') return
-    if (typeof turn === 'number') this.handled.set(sessionId, turn)
+    if (this.disposed || !this.enabled || typeof sessionId !== 'string' || sessionId === '') return
+    this.remember(this.handled, sessionId, turn)
     const createdAt = Date.now()
     const runSeq = ++this.runSeq
     const transcript = buildPredictionInput(
@@ -400,10 +469,12 @@ export class PredictionService {
       this.config.maxContextChars,
       { goal: this.goalForSession(session) },
     )
-    if (transcript === null) {
+    const decision = transcript && this.reasoningEffort === 'dynamic' ? chooseDynamicEffort(transcript.input) : null
+    const skip = transcript?.closed ? 'closed' : decision?.skip
+    if (transcript === null || (skip && !manual)) {
       this.putDiagnostic(sessionId, {
         runSeq, sessionId, turn, createdAt, completedAt: Date.now(), outcome: 'skipped',
-        skipped: 'no-visible-reply', status: 'idle', regenerable: false,
+        skipped: transcript ? skip : 'no-visible-reply', status: 'idle', regenerable: !!transcript,
         style: this.style, reasoningEffort: this.reasoningEffort, resolvedReasoningEffort: null,
         provider: null, model: null, tokens: null,
       })
@@ -423,17 +494,18 @@ export class PredictionService {
       this.warn(`no route for session ${sessionId} turn ${turn}: ${errorText(error)}`)
       return
     }
+    const targetEffort = decision?.target ?? this.reasoningEffort
     const entry = {
       id: randomUUID(),
+      decision,
       runSeq,
       sessionId,
       status: 'pending',
       outcome: 'pending',
       turn,
-      baseSeq: session.seq,
+      manual,
       createdAt,
       controller: new AbortController(),
-      route,
       style: this.style,
       reasoningEffort: this.reasoningEffort,
       resolvedReasoningEffort: null,
@@ -441,24 +513,33 @@ export class PredictionService {
       model: route.model,
       tokens: null,
       regenerable: true,
-      // Kept only so preference changes can refresh from the same reply without
-      // waiting for another turn to end.
-      session,
+      accessedAt: createdAt,
       transcript: { included: transcript.included, total: transcript.total, chars: transcript.input.length },
     }
     this.entries.set(sessionId, entry)
+    this.prune()
     this.putDiagnostic(sessionId, entry)
     const timeoutSignal = AbortSignal.timeout(this.config.timeoutMs)
     const signal = AbortSignal.any([entry.controller.signal, timeoutSignal])
-    let stage = 'prepare'
+    let stage = 'queue'
+    let acquired = false
     let rawUsage = null
+    let previewTimer
     try {
+      await this.acquire(signal)
+      acquired = true
+      signal.throwIfAborted()
+      stage = 'prepare'
+      const maxTokens = this.config.adaptiveOutput
+        ? ({ high: 2048, max: 4096 }[targetEffort] ?? DEFAULT_CONFIG.maxOutputTokens)
+        : this.config.maxOutputTokens
       const prepared = await this.ctx.llm.prepareCall(
-        { provider: route.provider, model: route.model, maxTokens: this.config.maxOutputTokens },
+        { provider: route.provider, model: route.model, maxTokens },
         signal,
-        (controls, model) => configureAuxiliaryCall(controls, model, entry.reasoningEffort),
+        (controls, model) => configureAuxiliaryCall(controls, model, targetEffort),
       )
       if (!this.isCurrent(sessionId, entry)) return
+      signal.throwIfAborted()
       entry.resolvedReasoningEffort = typeof prepared.config?.reasoningEffort === 'string' ? prepared.config.reasoningEffort : null
       stage = 'stream'
       const options = {
@@ -472,8 +553,25 @@ export class PredictionService {
       let finish = null
       for await (const chunk of prepared.stream(options)) {
         if (signal.aborted) throw signal.reason ?? new Error('prediction aborted')
-        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') raw += chunk.text
-        else if (chunk.type === 'usage') {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text) {
+          raw += chunk.text
+          clearTimeout(previewTimer)
+          // Coalesce adjacent deltas. A second sentence, rejection or error
+          // revokes the preview. Only wake clients that opted into previews.
+          if (entry.preview) {
+            delete entry.preview
+            this.wakeWaiters(entry)
+          }
+          const line = sentencePreview(raw)
+          if (line && !entry.previewedAt) {
+            previewTimer = setTimeout(() => {
+              if (signal.aborted || !this.isCurrent(sessionId, entry) || entry.status !== 'pending') return
+              entry.preview = line
+              entry.previewedAt = Date.now()
+              this.wakeWaiters(entry, true)
+            }, 12)
+          }
+        } else if (chunk.type === 'usage') {
           rawUsage = chunk.usage
           entry.tokens = summarizeUsage(rawUsage)
         } else if (chunk.type === 'finish') finish = chunk.reason
@@ -512,6 +610,11 @@ export class PredictionService {
       entry.completedAt = Date.now()
       delete entry.controller
       this.warn(`prediction failed for session ${sessionId} turn ${turn} at ${stage}: ${entry.error}`)
+    } finally {
+      clearTimeout(previewTimer)
+      delete entry.preview
+      this.wakeWaiters(entry)
+      if (acquired) this.release()
     }
   }
 
@@ -528,14 +631,60 @@ export class PredictionService {
     entry.completedAt = Date.now()
   }
 
+  // If a provider stalls after punctuation, don't redisplay a provisional
+  // sentence on every long-poll timeout.
+  hasPreview(entry) {
+    return entry?.status === 'pending' && !!entry.preview && Date.now() - entry.previewedAt < 1200
+  }
+
+  // Wait on a specific pending run. Bound both lifetime and fan-out. Always
+  // re-read the current entry after waking so a replaced result cannot leak.
+  async waitForState(sessionId, response, preview = false) {
+    const entry = this.entries.get(sessionId)
+    if (entry?.status === 'pending' && !(preview && this.hasPreview(entry))) {
+      const waiters = entry.waiters ??= new Set()
+      if (waiters.size < 4 && !response.destroyed) {
+        await new Promise(resolve => {
+          const done = () => {
+            clearTimeout(timer)
+            waiters.delete(done)
+            response.off?.('close', done)
+            resolve()
+          }
+          const timer = setTimeout(done, 1500)
+          done.preview = preview
+          waiters.add(done)
+          response.once?.('close', done)
+        })
+      }
+    }
+    return this.stateFor(sessionId, preview)
+  }
+
+  wakeWaiters(entry, previewOnly = false) {
+    for (const done of entry.waiters ?? []) {
+      if (!previewOnly || done.preview) done()
+    }
+    if (!entry.waiters?.size) delete entry.waiters
+  }
+
   /** Browser-facing state for a session. */
-  stateFor(sessionId) {
+  stateFor(sessionId, preview = false) {
     if (typeof sessionId !== 'string' || sessionId === '') {
       return { enabled: this.enabled, status: 'idle', prediction: null }
     }
     if (!this.enabled) return { enabled: false, status: 'disabled', prediction: null }
     const entry = this.entries.get(sessionId)
     if (entry === undefined) return { enabled: true, status: 'idle', prediction: null }
+    entry.accessedAt = Date.now()
+    this.entries.delete(sessionId)
+    this.entries.set(sessionId, entry)
+    if (preview && this.hasPreview(entry)) {
+      return {
+        enabled: true, status: 'preview',
+        prediction: { id: entry.id, text: entry.preview, turn: entry.turn, createdAt: entry.previewedAt },
+      }
+    }
     if (entry.status === 'ready') {
       return {
         enabled: true,
@@ -563,11 +712,13 @@ export class PredictionService {
         completedAt: completed ? latest.completedAt : null,
         elapsedMs: Math.max(0, (completed ? latest.completedAt : Date.now()) - latest.createdAt),
         tokens: latest.tokens ?? null,
+        contextChars: latest.transcript?.chars ?? null,
         provider: latest.provider ?? null,
         model: latest.model ?? null,
         style: latest.style ?? null,
         reasoningEffort: latest.reasoningEffort ?? null,
         resolvedReasoningEffort: latest.resolvedReasoningEffort ?? null,
+        ...(latest.decision ? { dynamicTarget: latest.decision.target, dynamicReason: latest.decision.reason } : {}),
         skipped: latest.skipped ?? null,
         error: latest.error ?? null,
         stage: latest.stage ?? null,
@@ -591,10 +742,10 @@ export class PredictionService {
    */
   async loadHistoricalTurn(sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') return null
-    const query = typeof this.ctx.get === 'function' ? this.ctx.get('sessionQuery') : this.ctx.sessionQuery
-    if (query === undefined || query === null || typeof query.observeSession !== 'function') return null
     let observation
     try {
+      const query = typeof this.ctx.get === 'function' ? this.ctx.get('sessionQuery') : this.ctx.sessionQuery
+      if (typeof query?.observeSession !== 'function') return null
       observation = await query.observeSession(sessionId, { projectionMode: 'none' })
       const header = observation?.header ?? {}
       if (header.origin === 'subagent') return null
@@ -629,30 +780,48 @@ export class PredictionService {
    * On-demand prediction for a conversation that has just been opened or was
    * restored without an entry (e.g. a previous conversation). Automatic and
    * idempotent: an existing active entry, a running turn, or a turn already
-   * attempted/dismissed in this Host lifetime is left untouched.
+   * attempted/dismissed in the recent session cache is left untouched.
    * @param {string} sessionId - opened session identity.
    */
   async ensurePrediction(sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') return { ok: false, error: 'sessionId is required' }
-    if (!this.enabled) return { ok: true, action: 'disabled' }
+    if (!this.enabled || this.disposed) return { ok: true, action: 'disabled' }
     if (this.busy.has(sessionId)) return { ok: true, action: 'busy' }
     const active = this.entries.get(sessionId)
     if (active !== undefined && (active.status === 'pending' || active.status === 'ready')) return { ok: true, action: 'existing' }
-    if (this.ensuring.has(sessionId)) return { ok: true, action: 'loading' }
-    this.ensuring.add(sessionId)
-    try {
-      const loaded = await this.loadHistoricalTurn(sessionId)
-      if (loaded === null) return { ok: true, action: 'none' }
-      if (!this.enabled || this.disposed) return { ok: true, action: 'disabled' }
-      if (this.busy.has(sessionId)) return { ok: true, action: 'busy' }
-      const current = this.entries.get(sessionId)
-      if (current !== undefined && (current.status === 'pending' || current.status === 'ready')) return { ok: true, action: 'existing' }
-      if (this.handled.get(sessionId) === loaded.turn) return { ok: true, action: 'handled' }
-      void this.generate(loaded.session, loaded.turn).catch(error => this.warn('on-demand prediction failed to start', error))
-      return { ok: true, action: 'started' }
-    } finally {
-      this.ensuring.delete(sessionId)
+    if (this.handled.has(sessionId)) return { ok: true, action: 'handled' }
+    if (this.reads.has(sessionId)) return { ok: true, action: 'loading' }
+    const live = this.live.get(sessionId)
+    if (!live && !this.predictHistory) return { ok: true, action: 'disabled' }
+    const session = live?.ref.deref()
+    let loaded
+    if (session) {
+      loaded = { session, turn: live.turn }
+    } else {
+      const ticket = this.beginRead(sessionId)
+      loaded = await this.loadHistoricalTurn(sessionId)
+      if (!this.finishRead(sessionId, ticket, loaded)) return { ok: true, action: 'none' }
     }
+    if (!loaded || this.disposed || !this.enabled || this.busy.has(sessionId)
+      || this.handled.has(sessionId) || this.entries.has(sessionId)) return { ok: true, action: 'none' }
+    void this.generate(loaded.session, loaded.turn).catch(error => this.warn('on-demand prediction failed to start', error))
+    return { ok: true, action: 'started' }
+  }
+
+  /** New turns, settings, disposal and newer reads revoke the ticket. */
+  beginRead(id) {
+    const ticket = Symbol()
+    this.reads.set(id, ticket)
+    return ticket
+  }
+
+  finishRead(id, ticket, loaded) {
+    if (this.reads.get(id) !== ticket) return false
+    this.reads.delete(id)
+    const live = this.live.get(id)
+    if (loaded && live && loaded.turn < live.turn) return false
+    if (loaded && live && loaded.turn > live.turn) this.live.delete(id)
+    return true
   }
 
   /**
@@ -662,7 +831,7 @@ export class PredictionService {
    * @param {string} [sessionId] - target session; defaults to the latest diagnostic's session.
    */
   async regenerate(sessionId) {
-    if (!this.enabled) return { ok: false, reason: 'disabled' }
+    if (!this.enabled || this.disposed) return { ok: false, reason: 'disabled' }
     let target = typeof sessionId === 'string' ? sessionId : ''
     if (target === '') {
       let latest = null
@@ -673,13 +842,15 @@ export class PredictionService {
     }
     if (target === '') return { ok: false, reason: 'no-record' }
     if (this.busy.has(target)) return { ok: false, reason: 'running' }
+    const ticket = this.beginRead(target)
     const loaded = await this.loadHistoricalTurn(target)
+    if (!this.finishRead(target, ticket, loaded)) return { ok: false, reason: 'superseded' }
     if (loaded === null) return { ok: false, reason: 'no-history' }
-    if (!this.enabled) return { ok: false, reason: 'disabled' }
+    if (!this.enabled || this.disposed) return { ok: false, reason: 'disabled' }
     if (this.busy.has(target)) return { ok: false, reason: 'running' }
     const existing = this.entries.get(target)
     if (existing !== undefined) this.invalidate(target, 'regenerated')
-    void this.generate(loaded.session, loaded.turn).catch(error => this.warn('regenerated prediction failed to start', error))
+    void this.generate(loaded.session, loaded.turn, true).catch(error => this.warn('regenerated prediction failed to start', error))
     return { ok: true, action: 'started', sessionId: target }
   }
 
@@ -691,6 +862,7 @@ export class PredictionService {
     const entry = this.entries.get(sessionId)
     if (entry === undefined) return { ok: false, reason: 'missing' }
     if (entry.status !== 'ready' || entry.id !== predictionId) return { ok: false, reason: 'stale' }
+    this.reads.delete(sessionId)
     entry.outcome = 'accepted'
     if (typeof entry.completedAt !== 'number') entry.completedAt = Date.now()
     delete entry.controller
@@ -709,17 +881,19 @@ export class PredictionService {
       return { ok: false, reason: 'stale' }
     }
     if (entry.outcome === 'pending' || entry.outcome === 'ready') {
+      this.reads.delete(sessionId)
       entry.outcome = 'dismissed'
       if (typeof entry.completedAt !== 'number') entry.completedAt = Date.now()
     }
     this.entries.delete(sessionId)
     this.abortEntry(entry, 'dismissed')
+    delete entry.controller
     return { ok: true }
   }
 
   /** Stored preferences projected for API/diagnostics. */
   preferences() {
-    return { enabled: this.enabled, style: this.style, reasoningEffort: this.reasoningEffort }
+    return { enabled: this.enabled, style: this.style, reasoningEffort: this.reasoningEffort, predictHistory: this.predictHistory }
   }
 
   /** Persist and apply any preference change as one atomic refresh. */
@@ -729,35 +903,29 @@ export class PredictionService {
     const nextEffort = patch.reasoningEffort === undefined ? this.reasoningEffort : patch.reasoningEffort
     const enabledChanged = nextEnabled !== this.enabled
     const preferencesChanged = nextStyle !== this.style || nextEffort !== this.reasoningEffort
-    if (!enabledChanged && !preferencesChanged) return this.preferences()
-    writeStoredSettings({ enabled: nextEnabled, style: nextStyle, reasoningEffort: nextEffort })
-    const refreshes = []
-    if (preferencesChanged && nextEnabled) {
-      for (const entry of this.entries.values()) {
-        if (entry.session !== undefined && (entry.status === 'ready' || entry.status === 'pending')) {
-          refreshes.push({ session: entry.session, turn: entry.turn })
-        }
-      }
-    }
-    const wasEnabled = this.enabled
+    const nextHistory = patch.predictHistory ?? this.predictHistory
+    if (!enabledChanged && !preferencesChanged && nextHistory === this.predictHistory) return this.preferences()
+    writeStoredSettings({ enabled: nextEnabled, style: nextStyle, reasoningEffort: nextEffort, predictHistory: nextHistory })
+    this.predictHistory = nextHistory
     this.enabled = nextEnabled
     this.style = nextStyle
     this.reasoningEffort = nextEffort
-    if (!nextEnabled) {
-      this.clearEntries('disabled')
-    } else if (preferencesChanged) {
-      this.clearEntries('preferences changed')
-      for (const { session, turn } of refreshes) {
-        if (this.disposed || !this.enabled) break
-        // generate() installs its pending entry synchronously, before its first
-        // await, so a later change sees and supersedes this call.
-        void this.generate(session, turn).catch(error => {
-          this.warn('could not refresh the prediction for updated preferences', error)
-        })
+    this.reads.clear()
+    if (!nextHistory) {
+      for (const [id, entry] of this.entries) {
+        if (!this.live.has(id) && !entry.manual && ['pending', 'ready'].includes(entry.status)) {
+          this.handled.delete(id)
+          this.invalidate(id, 'disabled')
+        }
       }
-    } else if (enabledChanged && !wasEnabled) {
-      // Enabling does not regenerate a suggestion cancelled earlier; the client
-      // nudges watchers so an on-demand ensure can fill sessions without one.
+    }
+    if (!nextEnabled || preferencesChanged) {
+      // Only an idle, visible composer may request a replacement. Preserve
+      // accepted, dismissed and declined markers across preference changes.
+      for (const entry of this.entries.values()) {
+        if (entry.status === 'ready' || entry.status === 'pending') this.handled.delete(entry.sessionId)
+      }
+      this.clearEntries(nextEnabled ? 'preferences changed' : 'disabled')
     }
     return this.preferences()
   }

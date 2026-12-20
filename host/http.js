@@ -62,7 +62,12 @@ export function registerRoutes(ctx, service) {
       return
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    sendJson(res, 200, service.stateFor(url.searchParams.get('sessionId') ?? ''))
+    const id = url.searchParams.get('sessionId') ?? ''
+    const preview = url.searchParams.get('preview') === '1'
+    const state = req.method === 'GET' && url.searchParams.get('wait') === '1'
+      ? await service.waitForState(id, res, preview)
+      : service.stateFor(id, preview)
+    if (!res.destroyed) sendJson(res, 200, state)
   })
 
   add('/settings', async (req, res) => {
@@ -80,6 +85,10 @@ export function registerRoutes(ctx, service) {
       if (Object.hasOwn(body, 'enabled')) {
         if (typeof body.enabled !== 'boolean') throw Object.assign(new Error('enabled must be a boolean'), { status: 400 })
         patch.enabled = body.enabled
+      }
+      if (Object.hasOwn(body, 'predictHistory')) {
+        if (typeof body.predictHistory !== 'boolean') throw Object.assign(new Error('predictHistory must be a boolean'), { status: 400 })
+        patch.predictHistory = body.predictHistory
       }
       if (Object.hasOwn(body, 'style')) {
         if (!STYLE_IDS.includes(body.style)) throw Object.assign(new Error('style must be one of: ' + STYLE_IDS.join(', ')), { status: 400 })

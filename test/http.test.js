@@ -143,7 +143,7 @@ test('routes are registered under the plugin prefix and report idle state', asyn
 
   const settings = await host.request('GET', `${API_PREFIX}/settings`)
   assert.equal(settings.status, 200)
-  assert.deepEqual(settings.body, { enabled: true, style: 'balanced', reasoningEffort: 'auto' })
+  assert.deepEqual(settings.body, { enabled: true, style: 'balanced', predictHistory: true, reasoningEffort: 'auto' })
 
   const diagnostics = await host.request('GET', `${API_PREFIX}/diagnostics`)
   assert.equal(diagnostics.status, 200)
@@ -160,13 +160,13 @@ test('POST /settings validates and persists enable and style patches', async t =
   const host = makeHost(t)
   const style = await host.request('POST', `${API_PREFIX}/settings`, { style: 'proactive' })
   assert.equal(style.status, 200)
-  assert.deepEqual(style.body, { ok: true, enabled: true, style: 'proactive', reasoningEffort: 'auto' })
+  assert.deepEqual(style.body, { ok: true, enabled: true, style: 'proactive', predictHistory: true, reasoningEffort: 'auto' })
   assert.equal(host.service.style, 'proactive')
 
   const both = await host.request('POST', `${API_PREFIX}/settings`, { enabled: false, style: 'balanced' })
   assert.equal(both.status, 200)
-  assert.deepEqual(both.body, { ok: true, enabled: false, style: 'balanced', reasoningEffort: 'auto' })
-  assert.deepEqual((await host.request('GET', `${API_PREFIX}/settings`)).body, { enabled: false, style: 'balanced', reasoningEffort: 'auto' })
+  assert.deepEqual(both.body, { ok: true, enabled: false, style: 'balanced', predictHistory: true, reasoningEffort: 'auto' })
+  assert.deepEqual((await host.request('GET', `${API_PREFIX}/settings`)).body, { enabled: false, style: 'balanced', predictHistory: true, reasoningEffort: 'auto' })
 
   const removedStyle = await host.request('POST', `${API_PREFIX}/settings`, { style: 'concise' })
   assert.equal(removedStyle.status, 400)
@@ -180,11 +180,11 @@ test('POST /settings validates and persists enable and style patches', async t =
   assert.equal(empty.status, 400)
   const effort = await host.request('POST', `${API_PREFIX}/settings`, { reasoningEffort: 'high' })
   assert.equal(effort.status, 200)
-  assert.deepEqual(effort.body, { ok: true, enabled: false, style: 'balanced', reasoningEffort: 'high' })
+  assert.deepEqual(effort.body, { ok: true, enabled: false, style: 'balanced', predictHistory: true, reasoningEffort: 'high' })
   const invalidEffort = await host.request('POST', `${API_PREFIX}/settings`, { reasoningEffort: 'turbo' })
   assert.equal(invalidEffort.status, 400)
   assert.match(invalidEffort.body.error, /auto, low, medium, high, max/)
-  assert.deepEqual((await host.request('GET', `${API_PREFIX}/settings`)).body, { enabled: false, style: 'balanced', reasoningEffort: 'high' })
+  assert.deepEqual((await host.request('GET', `${API_PREFIX}/settings`)).body, { enabled: false, style: 'balanced', predictHistory: true, reasoningEffort: 'high' })
 })
 
 test('rejects malformed or unsafe request bodies', async t => {
@@ -248,6 +248,7 @@ test('updating a style over HTTP refreshes a ready suggestion under the new styl
   const changed = await host.request('POST', `${API_PREFIX}/settings`, { style: 'proactive' })
   assert.equal(changed.status, 200)
   assert.equal(changed.body.style, 'proactive')
+  await host.request('POST', `${API_PREFIX}/ensure`, { sessionId: host.session.id })
   await waitFor(() => {
     const state = host.service.stateFor(host.session.id)
     return state.status === 'ready' && state.prediction.id !== before.id
@@ -319,7 +320,8 @@ test('diagnostics over HTTP expose usage and regenerate the latest suggestion', 
 
   const changed = await host.request('POST', `${API_PREFIX}/settings`, { reasoningEffort: 'max' })
   assert.equal(changed.status, 200)
-  assert.deepEqual(changed.body, { ok: true, enabled: true, style: 'balanced', reasoningEffort: 'max' })
+  assert.deepEqual(changed.body, { ok: true, enabled: true, style: 'balanced', predictHistory: true, reasoningEffort: 'max' })
+  await host.request('POST', `${API_PREFIX}/ensure`, { sessionId: host.session.id })
   await waitFor(() => host.llmCalls.length === 3)
   await waitFor(() => host.service.stateFor(host.session.id).status === 'ready')
   assert.equal(host.llmCalls[2].config.reasoningEffort, 'max')
@@ -355,4 +357,63 @@ test('POST /ensure predicts from stored history for an older conversation', asyn
 
   assert.equal((await host.request('POST', `${API_PREFIX}/ensure`, { sessionId: '' })).status, 400)
   assert.equal((await host.request('GET', `${API_PREFIX}/ensure`)).status, 405)
+})
+
+test('history switch blocks automatic old requests but permits explicit regeneration', async t => {
+  const host = makeHost(t, { events: storedEvents() })
+  const post = (path, body) => host.request('POST', API_PREFIX + path, body)
+  assert.equal((await post('/settings', {predictHistory: 0})).status, 400)
+  assert.equal((await post('/settings', {predictHistory: false, style:'natural'})).body.predictHistory, false)
+  await post('/ensure', {sessionId:'old'})
+  assert.equal(host.llmCalls.length, 0)
+  await post('/regenerate', {sessionId:'old'})
+  await waitFor(() => host.llmCalls.length === 1)
+  assert.match(host.llmCalls[0].system, /Style preference — natural/)
+})
+
+test('GET state with wait returns the settled result without a second poll', async t => {
+  const host = makeHost(t)
+  host.completeTurn(1)
+  const state = await host.request('GET', API_PREFIX + '/state?wait=1&sessionId=' + host.session.id)
+  assert.equal(state.body.status, 'ready')
+  assert.equal(state.body.prediction.turn, 1)
+})
+
+test('dynamic effort is selectable through settings and reports target and resolved effort', async t => {
+  const host = makeHost(t, {efforts:['off','low','max']})
+  const saved = await host.request('POST', API_PREFIX + '/settings', {reasoningEffort:'dynamic'})
+  assert.equal(saved.body.reasoningEffort, 'dynamic')
+  host.completeTurn(1)
+  await waitFor(() => host.llmCalls.length === 1)
+  const d = (await host.request('GET', API_PREFIX + '/diagnostics')).body.latest
+  assert.equal(d.dynamicTarget, 'low')
+  assert.equal(d.dynamicReason, 'direct')
+  assert.equal(d.resolvedReasoningEffort, 'low')
+  assert.equal(host.llmCalls[0].config.reasoningEffort, 'low')
+})
+
+test('only opt-in clients see provisional text and the host refuses early acceptance', async t => {
+  const host = makeHost(t)
+  const { service, session, request } = host
+  const url = API_PREFIX + '/state?sessionId=' + session.id
+  let finish
+  const gate = new Promise(r => { finish = r })
+  service.ctx.llm.prepareCall = async config => ({config, async *stream() {
+    yield {type:'reasoning-delta', text:'should never be visible.'}
+    yield {type:'text-delta', text:'继续验证。'}
+    await gate
+    yield {type:'finish', reason:{kind:'stop'}}
+  }})
+  host.completeTurn()
+  const legacy = request('GET', url + '&wait=1')
+  const draft = (await request('GET', url + '&wait=1&preview=1')).body
+  assert.equal(draft.status, 'preview')
+  assert.equal(draft.prediction.text, '继续验证。')
+  assert.equal((await request('GET', url)).body.prediction, null)
+  assert.equal(service.accept(session.id, draft.prediction.id).ok, false)
+  finish()
+  const ready = (await legacy).body
+  assert.equal(ready.status, 'ready')
+  assert.equal(ready.prediction.id, draft.prediction.id)
+  assert.equal(service.accept(session.id, ready.prediction.id).ok, true)
 })

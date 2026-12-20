@@ -1,8 +1,8 @@
 {
   "name": "dsh-composer-predictions",
-  "version": "0.6.0",
+  "version": "0.11.0",
   "private": true,
-  "description": "Composer predictions for DeepSeek Harness: suggests your next message in gray inside the empty composer after an assistant reply or when opening older conversations. Includes reasoning-effort options, latest-run diagnostics with token usage, regenerate, and unfinished-work focus. Press Tab to accept as an editable draft, Esc to dismiss; it never sends automatically.",
+  "description": "Immediate next-message suggestions for DeepSeek Harness, with dynamic reasoning effort, three prediction styles, an optional history trigger and usage diagnostics. Tab inserts an editable draft. Esc dismisses it.",
   "license": "MIT",
   "keywords": [
     "dsh",

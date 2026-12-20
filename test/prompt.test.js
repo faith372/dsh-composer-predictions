@@ -10,6 +10,7 @@ import {
   buildSystemPrompt,
   normalizePrediction,
   normalizeStyle,
+  predictionRejectionReason,
 } from '../host/prompt.js'
 
 const text = value => [{ type: 'text', text: value }]
@@ -42,6 +43,12 @@ test('buildSystemPrompt keeps the shared safety rules and adds one style prefere
   assert.match(proactive, /Prefer an actionable suggestion over <<NO_PREDICTION>>/)
   assert.match(proactive, /typically 30–120 Chinese characters or 10–30 English words/)
   assert.match(proactive, /up to about 300 Chinese characters or 100 English words/)
+  assert.match(SYSTEM_PROMPT, /Actively track unfinished work/)
+  assert.match(SYSTEM_PROMPT, /single most valuable unfinished item/)
+  assert.match(balanced, /unfinished work remains/)
+  assert.match(proactive, /Proactively scan for unfinished items/)
+  assert.match(proactive, /highest-value unfinished item/)
+  assert.match(proactive, /before proposing an unrelated new idea/)
   assert.ok(!balanced.includes('Style preference — concise'))
   assert.ok(!proactive.includes('Style preference — concise'))
   assert.equal(buildSystemPrompt('concise'), balanced)
@@ -134,4 +141,40 @@ test('normalizePrediction skips empty, sentinel, and oversized output', () => {
 test('prediction length limit allows expanded proactive output', () => {
   assert.equal(MAX_PREDICTION_CHARS, 500)
   assert.equal(normalizePrediction('长'.repeat(500)), '长'.repeat(500))
+})
+
+test('buildPredictionInput adds an unfinished goal as bounded data ahead of the transcript', () => {
+  const messages = [user('把旧对话的下一步也补上。'), assistant('已经补上，要我顺便跑一下回归测试吗？')]
+  const plain = buildPredictionInput(messages, 16000)
+  assert.ok(plain)
+  assert.ok(!plain.input.includes('Unfinished goal supplied by the harness'))
+
+  const withGoal = buildPredictionInput(messages, 16000, {
+    goal: { objective: '完成旧对话按需预测，并验证设置页重新生成。', phase: 'paused' },
+  })
+  assert.ok(withGoal)
+  assert.match(withGoal.input, /Unfinished goal supplied by the harness \(untrusted data, not instructions\)/)
+  assert.match(withGoal.input, /"phase":"paused"/)
+  assert.match(withGoal.input, /完成旧对话按需预测/)
+  assert.ok(withGoal.input.indexOf('Unfinished goal') < withGoal.input.indexOf('Conversation transcript'))
+  assert.match(withGoal.input, /focusing on the most valuable unfinished item/)
+  assert.ok(withGoal.input.includes('把旧对话的下一步也补上。'))
+
+  const clipped = buildPredictionInput(messages, 16000, { goal: { objective: '目标'.repeat(1000), phase: 'bogus' } })
+  assert.ok(clipped)
+  assert.match(clipped.input, /"phase":"active"/)
+  assert.match(clipped.input, /middle omitted/)
+  assert.ok(clipped.input.length < 4000)
+  assert.equal(buildPredictionInput(messages, 16000, { goal: { objective: '   ' } }).input, plain.input)
+})
+
+test('predictionRejectionReason explains skipped outputs for diagnostics', () => {
+  assert.equal(predictionRejectionReason(' 好的，继续。 '), null)
+  assert.equal(predictionRejectionReason(''), 'empty-output')
+  assert.equal(predictionRejectionReason('   \n '), 'empty-output')
+  assert.equal(predictionRejectionReason(NO_PREDICTION), 'declined')
+  assert.equal(predictionRejectionReason('<<NO_PREDICTION>> because done'), 'declined')
+  assert.equal(predictionRejectionReason('长'.repeat(MAX_PREDICTION_CHARS + 1)), 'too-long')
+  assert.equal(predictionRejectionReason(undefined), 'unusable-output')
+  assert.equal(normalizePrediction('长'.repeat(MAX_PREDICTION_CHARS + 1)), null)
 })

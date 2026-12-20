@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
-import { PredictionService, normalizeConfig } from '../host/service.js'
+import {
+  PredictionService,
+  configureAuxiliaryCall,
+  normalizeConfig,
+  selectReasoningEffort,
+  summarizeUsage,
+} from '../host/service.js'
 
 const homes = []
 after(() => { for (const dir of homes) rmSync(dir, { recursive: true, force: true }) })
@@ -31,17 +37,20 @@ const defaultStream = (options, reply = ' 好，再出一个 200 字的短版。
   yield { type: 'finish', reason: { kind: 'stop' } }
 })()
 
-function makeCtx({ stream, prepareError } = {}) {
+function makeCtx({ stream, prepareError, efforts, observeSession } = {}) {
   const handlers = new Map()
   const calls = []
   const logs = { warn: [], info: [] }
+  const offeredEfforts = efforts === undefined
+    ? [{ id: 'high' }, { id: 'low' }]
+    : efforts.map(id => typeof id === 'string' ? { id } : id)
   const ctx = {
     llm: {
       async prepareCall(config, signal, configure) {
         if (prepareError !== undefined) throw prepareError
         const prepared = {
           config: typeof configure === 'function'
-            ? configure(config, { reasoning: { efforts: [{ id: 'high' }, { id: 'low' }] } })
+            ? configure(config, { reasoning: { efforts: offeredEfforts } })
             : config,
         }
         calls.push({ kind: 'prepare', config: prepared.config, signal })
@@ -53,6 +62,10 @@ function makeCtx({ stream, prepareError } = {}) {
           },
         }
       },
+    },
+    get(name) {
+      if (name === 'sessionQuery' && observeSession !== undefined) return { observeSession }
+      return undefined
     },
     on(event, handler) {
       const list = handlers.get(event) ?? []
@@ -139,15 +152,29 @@ test('a completed top-level turn produces one ready suggestion with the least re
   assert.equal(prepare.config.model, 'test-model')
   assert.equal(prepare.config.maxTokens, 1024)
   assert.equal(prepare.config.reasoningEffort, 'low')
+  assert.equal(prepare.config.maxTokens, 1024)
   assert.equal(streamed.options.sessionId, session.id)
   assert.equal(streamed.options.messages.length, 1)
   assert.match(streamed.options.system, /Style preference — balanced/)
   assert.match(streamed.options.messages[0].content[0].text, /压到 500 字/)
   assert.match(streamed.options.messages[0].content[0].text, /200 字的短版/)
   assert.equal(ctx.calls.filter(call => call.kind === 'stream').length, 1)
+  assert.equal(ctx.calls.at(-1).kind, 'stream')
+  const diagnostics = service.diagnosticsFor()
+  assert.equal(diagnostics.enabled, true)
+  assert.equal(diagnostics.latest.status, 'ready')
+  assert.equal(diagnostics.latest.sessionId, session.id)
+  assert.equal(diagnostics.latest.turn, 3)
+  assert.equal(diagnostics.latest.tokens, null)
+  assert.equal(typeof diagnostics.latest.elapsedMs, 'number')
+  assert.ok(diagnostics.latest.elapsedMs >= 0)
+  assert.equal(diagnostics.latest.resolvedReasoningEffort, 'low')
+  assert.equal(diagnostics.latest.preview, '好，再出一个 200 字的短版。')
+  assert.equal(diagnostics.latest.canRegenerate, true)
 
   assert.deepEqual(service.accept(session.id, state.prediction.id), { ok: true })
   assert.deepEqual(service.stateFor(session.id), { enabled: true, status: 'idle', prediction: null })
+  assert.equal(service.diagnosticsFor().latest.status, 'accepted')
   // The suggestion was consumed: a second accept of the same id is missing.
   assert.deepEqual(service.accept(session.id, state.prediction.id), { ok: false, reason: 'missing' })
 })
@@ -198,7 +225,7 @@ test('disabled state, persisted preferences, and style reload survive a new serv
   assert.equal(await service.setStyle('proactive'), 'proactive')
   assert.equal(await service.setEnabled(false), false)
   const stored = JSON.parse(readFileSync(join(home, 'composer-predictions', 'settings.json'), 'utf8'))
-  assert.deepEqual(stored, { enabled: false, style: 'proactive' })
+  assert.deepEqual(stored, { enabled: false, style: 'proactive', reasoningEffort: 'auto' })
   assert.equal(service.stateFor('').enabled, false)
 
   const session = makeSession()
@@ -219,6 +246,7 @@ test('disabled state, persisted preferences, and style reload survive a new serv
   const second = startService(t, ctx2, { enabled: true, style: 'balanced' })
   assert.equal(second.enabled, true)
   assert.equal(second.style, 'proactive')
+  assert.equal(second.reasoningEffort, 'auto')
 })
 
 test('changing style refreshes a ready suggestion in place under the new style', async t => {
@@ -356,6 +384,9 @@ test('model skip, non-stop finish, and stream failure map to quiet states', asyn
   await waitFor(() => ctx.calls.some(call => call.kind === 'stream'))
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.deepEqual(service.stateFor(skip.id), { enabled: true, status: 'idle', prediction: null })
+  assert.equal(service.diagnosticsFor().latest.status, 'skipped')
+  assert.equal(service.diagnosticsFor().latest.skipped, 'declined')
+  assert.equal(service.diagnosticsFor().latest.tokens, null)
 
   reply = '这会被截断'
   finish = { kind: 'length' }
@@ -364,6 +395,8 @@ test('model skip, non-stop finish, and stream failure map to quiet states', asyn
   await waitFor(() => ctx.calls.filter(call => call.kind === 'stream').length === 2)
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.deepEqual(service.stateFor(cut.id), { enabled: true, status: 'idle', prediction: null })
+  assert.equal(service.diagnosticsFor().latest.status, 'skipped')
+  assert.equal(service.diagnosticsFor().latest.skipped, 'finish:length')
 
   finish = { kind: 'error', failure: { message: 'upstream unavailable' } }
   const broken = makeSession({ id: 'broken' })
@@ -371,6 +404,9 @@ test('model skip, non-stop finish, and stream failure map to quiet states', asyn
   await waitFor(() => service.stateFor('broken').status === 'error')
   assert.deepEqual(service.stateFor('broken'), { enabled: true, status: 'error', prediction: null })
   assert.ok(ctx.logs.warn.some(args => String(args.join(' ')).includes('upstream unavailable')))
+  assert.equal(service.diagnosticsFor().latest.status, 'error')
+  assert.match(service.diagnosticsFor().latest.error, /upstream unavailable/)
+  assert.equal(service.diagnosticsFor().latest.stage, 'stream')
 })
 
 test('route falls back to the agent default model and honors explicit provider/model overrides', async t => {
@@ -405,4 +441,194 @@ test('session disposal removes a ready suggestion', async t => {
   await waitFor(() => service.stateFor(session.id).status === 'ready')
   ctx.emit('session/disposed', session)
   assert.deepEqual(service.stateFor(session.id), { enabled: true, status: 'idle', prediction: null })
+})
+
+function observationFor(events, header = {}) {
+  return async () => ({
+    header,
+    events,
+    data: { seq: events.length },
+    [Symbol.dispose]() {},
+  })
+}
+
+function makeStoredEvents({ goal } = {}) {
+  let seq = 0
+  const push = (type, data, extra = {}) => ({ type, seq: ++seq, time: seq, ...extra, data })
+  const content = value => [{ type: 'text', text: value }]
+  const events = [
+    push('request/header', { header: { config: { provider: 'stored-provider', model: 'stored-model' } }, reason: 'initial' }),
+  ]
+  if (goal !== undefined) {
+    events.push(push('goal/change', {
+      kind: 'goal/change', version: 1, operation: 'create',
+      goal: { id: 'goal-1', revision: 1, objective: goal, phase: 'active', maxGoalRounds: 4 },
+      roundsStarted: 0, createdAt: 1, updatedAt: 1,
+    }))
+  }
+  events.push(
+    push('turn/start', { turn: 1 }),
+    push('user/message', { role: 'user', source: { kind: 'user' }, content: content('旧对话：把预览图补上，再检查窄窗口。') }, { surfaceOp: 'append' }),
+    push('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: content('预览图已补上，窄窗口还没检查。需要我继续检查吗？') }, stream: [] }, { surfaceOp: 'append' }),
+    push('turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  )
+  return events
+}
+
+test('selectReasoningEffort maps supported levels, max, and nearest fallbacks', () => {
+  const model = ids => ({ reasoning: { efforts: ids.map(id => ({ id })) } })
+  const full = model(['off', 'low', 'medium', 'high', 'xhigh', 'max'])
+  assert.equal(selectReasoningEffort(full, 'auto'), 'off')
+  assert.equal(selectReasoningEffort(model(['low', 'medium', 'high', 'xhigh', 'max']), 'auto'), 'low')
+  assert.equal(selectReasoningEffort(full, 'low'), 'low')
+  assert.equal(selectReasoningEffort(full, 'medium'), 'medium')
+  assert.equal(selectReasoningEffort(full, 'high'), 'high')
+  assert.equal(selectReasoningEffort(full, 'max'), 'max')
+  assert.equal(selectReasoningEffort(model(['low', 'medium', 'high']), 'max'), 'high')
+  assert.equal(selectReasoningEffort(model(['low', 'high', 'max']), 'medium'), 'low')
+  assert.equal(selectReasoningEffort(model(['high', 'low']), 'auto'), 'low')
+  assert.equal(selectReasoningEffort(model(['low', 'high']), 'high'), 'high')
+  assert.equal(selectReasoningEffort(model(['low', 'medium']), 'max'), 'medium')
+  assert.equal(selectReasoningEffort(model([]), 'high'), undefined)
+  assert.equal(selectReasoningEffort(model(['tiny', 'huge']), 'low'), 'tiny')
+  assert.equal(selectReasoningEffort(model(['tiny', 'huge']), 'medium'), 'huge')
+  assert.equal(selectReasoningEffort(model(['tiny', 'huge']), 'high'), 'huge')
+  assert.equal(selectReasoningEffort(model(['tiny', 'huge']), 'max'), 'huge')
+  assert.deepEqual(configureAuxiliaryCall({ provider: 'p' }, model([]), 'high'), { provider: 'p' })
+  assert.deepEqual(configureAuxiliaryCall({ provider: 'p' }, model(['low', 'medium']), 'high'), { provider: 'p', reasoningEffort: 'medium' })
+})
+
+test('summarizeUsage keeps billed input, output, cache, and reasoning counts', () => {
+  assert.deepEqual(summarizeUsage({
+    inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 2, totalTokens: 127, reasoningTokens: 7,
+  }), {
+    totalTokens: 127, inputTokens: 107, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 2, reasoningTokens: 7,
+  })
+  assert.deepEqual(summarizeUsage({ inputTokens: 70, cacheReadTokens: 30, outputTokens: 10 }), {
+    totalTokens: 110, inputTokens: 100, outputTokens: 10, cacheReadTokens: 30,
+  })
+  assert.equal(summarizeUsage(null), null)
+  assert.equal(summarizeUsage({}), null)
+  assert.equal(summarizeUsage({ totalTokens: 0, inputTokens: 0, outputTokens: 0 }), null)
+})
+
+test('reasoning effort preferences persist, map to the route, and refresh the suggestion', async t => {
+  const home = useHome(t)
+  const ctx = makeCtx({ efforts: ['low', 'medium', 'high', 'xhigh', 'max'] })
+  const service = startService(t, ctx, { reasoningEffort: 'auto' })
+  const session = makeSession()
+  endTurn(ctx, session, 1)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  assert.equal(ctx.calls.find(call => call.kind === 'prepare').config.reasoningEffort, 'low')
+  assert.equal(service.diagnosticsFor().latest.resolvedReasoningEffort, 'low')
+
+  assert.equal(await service.setReasoningEffort('high'), 'high')
+  const stored = JSON.parse(readFileSync(join(home, 'composer-predictions', 'settings.json'), 'utf8'))
+  assert.equal(stored.reasoningEffort, 'high')
+  await waitFor(() => ctx.calls.filter(call => call.kind === 'stream').length === 2)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  assert.equal(ctx.calls.filter(call => call.kind === 'prepare').at(-1).config.reasoningEffort, 'high')
+  assert.equal(service.diagnosticsFor().latest.resolvedReasoningEffort, 'high')
+  assert.equal(service.diagnosticsFor().latest.reasoningEffort, 'high')
+  await assert.rejects(() => service.setReasoningEffort('xhigh'), TypeError)
+  await assert.rejects(() => service.setReasoningEffort('turbo'), TypeError)
+
+  assert.equal(await service.setReasoningEffort('max'), 'max')
+  await waitFor(() => ctx.calls.filter(call => call.kind === 'prepare').length === 3)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  assert.equal(ctx.calls.filter(call => call.kind === 'prepare').at(-1).config.reasoningEffort, 'max')
+  assert.equal(service.diagnosticsFor().latest.resolvedReasoningEffort, 'max')
+
+  const ctx2 = makeCtx({ efforts: ['low', 'medium', 'high', 'max'] })
+  const second = startService(t, ctx2, { reasoningEffort: 'low' })
+  assert.equal(second.reasoningEffort, 'max')
+  endTurn(ctx2, makeSession({ id: 'persisted-effort' }), 1)
+  await waitFor(() => second.stateFor('persisted-effort').status === 'ready')
+  assert.equal(ctx2.calls.find(call => call.kind === 'prepare').config.reasoningEffort, 'max')
+})
+
+test('diagnostics capture provider token usage and terminal outcomes', async t => {
+  useHome(t)
+  const ctx = makeCtx({
+    stream: () => (async function* () {
+      yield { type: 'text-delta', text: ' 好的，继续补齐测试。 ' }
+      yield { type: 'usage', usage: { inputTokens: 120, outputTokens: 18, cacheReadTokens: 30, totalTokens: 168 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })(),
+  })
+  const service = startService(t, ctx, { reasoningEffort: 'high' })
+  const session = makeSession()
+  endTurn(ctx, session, 2)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  const diagnostics = service.diagnosticsFor().latest
+  assert.equal(diagnostics.status, 'ready')
+  assert.equal(diagnostics.sessionId, session.id)
+  assert.equal(diagnostics.turn, 2)
+  assert.deepEqual(diagnostics.tokens, {
+    totalTokens: 168, inputTokens: 150, outputTokens: 18, cacheReadTokens: 30,
+  })
+  assert.equal(diagnostics.provider, 'test-provider')
+  assert.equal(diagnostics.model, 'test-model')
+  assert.equal(diagnostics.style, 'balanced')
+  assert.equal(diagnostics.reasoningEffort, 'high')
+  assert.equal(diagnostics.resolvedReasoningEffort, 'high')
+  assert.match(diagnostics.preview, /好的，继续补齐测试/)
+  assert.ok(diagnostics.elapsedMs >= 0)
+  assert.equal(diagnostics.canRegenerate, true)
+
+  const id = service.stateFor(session.id).prediction.id
+  assert.deepEqual(service.dismiss(session.id, id), { ok: true })
+  const after = service.diagnosticsFor().latest
+  assert.equal(after.status, 'dismissed')
+  assert.deepEqual(after.tokens, diagnostics.tokens)
+  assert.equal(after.canRegenerate, true)
+})
+
+test('ensurePrediction fills an opened older conversation on demand and respects outcomes', async t => {
+  useHome(t)
+  const events = makeStoredEvents({ goal: '完成插件 v0.6：旧对话也能显示下一步建议' })
+  const ctx = makeCtx({ observeSession: observationFor(events), efforts: ['low', 'medium', 'high'] })
+  const service = startService(t, ctx)
+
+  // No session/event was emitted for this old session in this Host lifetime.
+  assert.deepEqual(await service.ensurePrediction('old-session'), { ok: true, action: 'started' })
+  await waitFor(() => service.stateFor('old-session').status === 'ready')
+  assert.equal(service.stateFor('old-session').prediction.text, '好，再出一个 200 字的短版。')
+  const prepare = ctx.calls.find(call => call.kind === 'prepare')
+  assert.equal(prepare.config.provider, 'stored-provider')
+  assert.equal(prepare.config.model, 'stored-model')
+  const stream = ctx.calls.find(call => call.kind === 'stream')
+  assert.match(stream.options.messages[0].content[0].text, /旧对话：把预览图补上/)
+  assert.match(stream.options.messages[0].content[0].text, /窄窗口还没检查/)
+  assert.match(stream.options.messages[0].content[0].text, /Unfinished goal supplied by the harness/)
+  assert.match(stream.options.messages[0].content[0].text, /旧对话也能显示下一步建议/)
+  assert.equal(ctx.calls.filter(call => call.kind === 'stream').length, 1)
+  assert.deepEqual(await service.ensurePrediction('old-session'), { ok: true, action: 'existing' })
+
+  const first = service.stateFor('old-session').prediction
+  assert.deepEqual(service.accept('old-session', first.id), { ok: true })
+  assert.deepEqual(await service.ensurePrediction('old-session'), { ok: true, action: 'handled' })
+  assert.equal(ctx.calls.filter(call => call.kind === 'stream').length, 1)
+
+  // Explicit regenerate works after accept and after dismiss; automatic ensure
+  // stays quiet for the same already-handled turn.
+  assert.deepEqual(await service.regenerate('old-session'), { ok: true, action: 'started', sessionId: 'old-session' })
+  await waitFor(() => ctx.calls.filter(call => call.kind === 'stream').length === 2)
+  await waitFor(() => service.stateFor('old-session').status === 'ready')
+  const second = service.stateFor('old-session').prediction
+  assert.deepEqual(service.dismiss('old-session', second.id), { ok: true })
+  assert.equal(service.diagnosticsFor().latest.status, 'dismissed')
+  assert.deepEqual(await service.ensurePrediction('old-session'), { ok: true, action: 'handled' })
+  assert.equal(ctx.calls.filter(call => call.kind === 'stream').length, 2)
+
+  // An unsettled tail (new turn still open / waiting for a reply) yields no call.
+  const unsettledEvents = [
+    ...events,
+    { type: 'turn/start', seq: 90, time: 90, data: { turn: 2 } },
+    { type: 'user/message', seq: 91, time: 91, surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '还在等回复' }] } },
+  ]
+  const unsettledCtx = makeCtx({ observeSession: observationFor(unsettledEvents) })
+  const unsettled = startService(t, unsettledCtx)
+  assert.deepEqual(await unsettled.ensurePrediction('old-session'), { ok: true, action: 'none' })
+  assert.equal(unsettledCtx.calls.length, 0)
 })

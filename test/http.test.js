@@ -10,7 +10,7 @@ import { PredictionService, normalizeConfig } from '../host/service.js'
 const homes = []
 after(() => { for (const dir of homes) rmSync(dir, { recursive: true, force: true }) })
 
-function makeHost(t) {
+function makeHost(t, { events, efforts = ['low'], usage } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsh-composer-predictions-http-'))
   homes.push(home)
   process.env.DSH_HOME = home
@@ -28,17 +28,32 @@ function makeHost(t) {
   const hostCtx = {
     llm: {
       async prepareCall(config, signal, configure) {
+        const offered = efforts.map(id => typeof id === 'string' ? { id } : id)
         return {
-          config: typeof configure === 'function' ? configure(config, { reasoning: { efforts: [{ id: 'low' }] } }) : config,
+          config: typeof configure === 'function' ? configure(config, { reasoning: { efforts: offered } }) : config,
           stream(options) {
-            llmCalls.push({ sessionId: options.sessionId, system: options.system })
+            llmCalls.push({ sessionId: options.sessionId, system: options.system, config: options })
             return (async function* () {
               yield { type: 'text-delta', text: ' 好，再补一份简短总结。 ' }
+              if (usage !== undefined) yield { type: 'usage', usage }
               yield { type: 'finish', reason: { kind: 'stop' } }
             })()
           },
         }
       },
+    },
+    get(name) {
+      if (name === 'sessionQuery' && events !== undefined) {
+        return {
+          observeSession: async () => ({
+            header: {},
+            events,
+            data: { seq: events.length },
+            [Symbol.dispose]() {},
+          }),
+        }
+      }
+      return undefined
     },
     on(event, handler) {
       const list = handlers.get(event) ?? []
@@ -128,7 +143,13 @@ test('routes are registered under the plugin prefix and report idle state', asyn
 
   const settings = await host.request('GET', `${API_PREFIX}/settings`)
   assert.equal(settings.status, 200)
-  assert.deepEqual(settings.body, { enabled: true, style: 'balanced' })
+  assert.deepEqual(settings.body, { enabled: true, style: 'balanced', reasoningEffort: 'auto' })
+
+  const diagnostics = await host.request('GET', `${API_PREFIX}/diagnostics`)
+  assert.equal(diagnostics.status, 200)
+  assert.deepEqual(diagnostics.body, {
+    enabled: true, style: 'balanced', reasoningEffort: 'auto', latest: null,
+  })
 
   const wrongMethod = await host.request('GET', `${API_PREFIX}/accept`)
   assert.equal(wrongMethod.status, 405)
@@ -139,13 +160,13 @@ test('POST /settings validates and persists enable and style patches', async t =
   const host = makeHost(t)
   const style = await host.request('POST', `${API_PREFIX}/settings`, { style: 'proactive' })
   assert.equal(style.status, 200)
-  assert.deepEqual(style.body, { ok: true, enabled: true, style: 'proactive' })
+  assert.deepEqual(style.body, { ok: true, enabled: true, style: 'proactive', reasoningEffort: 'auto' })
   assert.equal(host.service.style, 'proactive')
 
   const both = await host.request('POST', `${API_PREFIX}/settings`, { enabled: false, style: 'balanced' })
   assert.equal(both.status, 200)
-  assert.deepEqual(both.body, { ok: true, enabled: false, style: 'balanced' })
-  assert.deepEqual((await host.request('GET', `${API_PREFIX}/settings`)).body, { enabled: false, style: 'balanced' })
+  assert.deepEqual(both.body, { ok: true, enabled: false, style: 'balanced', reasoningEffort: 'auto' })
+  assert.deepEqual((await host.request('GET', `${API_PREFIX}/settings`)).body, { enabled: false, style: 'balanced', reasoningEffort: 'auto' })
 
   const removedStyle = await host.request('POST', `${API_PREFIX}/settings`, { style: 'concise' })
   assert.equal(removedStyle.status, 400)
@@ -157,7 +178,13 @@ test('POST /settings validates and persists enable and style patches', async t =
   assert.equal(invalidEnabled.status, 400)
   const empty = await host.request('POST', `${API_PREFIX}/settings`, {})
   assert.equal(empty.status, 400)
-  assert.deepEqual((await host.request('GET', `${API_PREFIX}/settings`)).body, { enabled: false, style: 'balanced' })
+  const effort = await host.request('POST', `${API_PREFIX}/settings`, { reasoningEffort: 'high' })
+  assert.equal(effort.status, 200)
+  assert.deepEqual(effort.body, { ok: true, enabled: false, style: 'balanced', reasoningEffort: 'high' })
+  const invalidEffort = await host.request('POST', `${API_PREFIX}/settings`, { reasoningEffort: 'turbo' })
+  assert.equal(invalidEffort.status, 400)
+  assert.match(invalidEffort.body.error, /auto, low, medium, high, max/)
+  assert.deepEqual((await host.request('GET', `${API_PREFIX}/settings`)).body, { enabled: false, style: 'balanced', reasoningEffort: 'high' })
 })
 
 test('rejects malformed or unsafe request bodies', async t => {
@@ -235,4 +262,97 @@ test('updating a style over HTTP refreshes a ready suggestion under the new styl
   assert.deepEqual((await host.request('GET', `${API_PREFIX}/state?sessionId=${host.session.id}`)).body, {
     enabled: false, status: 'disabled', prediction: null,
   })
+})
+
+function storedEvents() {
+  let seq = 0
+  const push = (type, data, extra = {}) => ({ type, seq: ++seq, time: seq, ...extra, data })
+  const content = value => [{ type: 'text', text: value }]
+  return [
+    push('request/header', { header: { config: { provider: 'stored-p', model: 'stored-m' } }, reason: 'initial' }),
+    push('turn/start', { turn: 4 }),
+    push('user/message', { role: 'user', source: { kind: 'user' }, content: content('把旧对话的下一步也补上。') }, { surfaceOp: 'append' }),
+    push('assistant/message', { turn: 4, step: 1, message: { role: 'assistant', content: content('已经补上，要我顺便跑一下回归测试吗？') }, stream: [] }, { surfaceOp: 'append' }),
+    push('turn/end', { turn: 4, reason: { kind: 'completed' } }),
+  ]
+}
+
+test('diagnostics over HTTP expose usage and regenerate the latest suggestion', async t => {
+  const host = makeHost(t, {
+    events: storedEvents(),
+    efforts: ['low', 'medium', 'high', 'max'],
+    usage: { inputTokens: 80, outputTokens: 12, cacheReadTokens: 20, totalTokens: 112 },
+  })
+  host.completeTurn(1)
+  await waitFor(() => host.service.stateFor(host.session.id).status === 'ready')
+  const firstId = host.service.stateFor(host.session.id).prediction.id
+  assert.equal(host.llmCalls[0].config.reasoningEffort, 'low')
+
+  const diagResponse = await host.request('GET', `${API_PREFIX}/diagnostics`)
+  assert.equal(diagResponse.status, 200)
+  const diagnostics = diagResponse.body
+  assert.equal(diagnostics.enabled, true)
+  assert.equal(diagnostics.reasoningEffort, 'auto')
+  assert.equal(diagnostics.latest.sessionId, host.session.id)
+  assert.equal(diagnostics.latest.status, 'ready')
+  assert.equal(diagnostics.latest.provider, 'p')
+  assert.equal(diagnostics.latest.model, 'm')
+  assert.equal(diagnostics.latest.reasoningEffort, 'auto')
+  assert.equal(diagnostics.latest.resolvedReasoningEffort, 'low')
+  assert.equal(typeof diagnostics.latest.elapsedMs, 'number')
+  assert.ok(diagnostics.latest.elapsedMs >= 0)
+  assert.deepEqual(diagnostics.latest.tokens, {
+    totalTokens: 112, inputTokens: 100, outputTokens: 12, cacheReadTokens: 20,
+  })
+  assert.equal(diagnostics.latest.canRegenerate, true)
+  assert.match(diagnostics.latest.preview, /再补一份简短总结/)
+
+  const regenerated = await host.request('POST', `${API_PREFIX}/regenerate`, { sessionId: host.session.id })
+  assert.equal(regenerated.status, 200)
+  assert.deepEqual(regenerated.body, { ok: true, action: 'started', sessionId: host.session.id })
+  await waitFor(() => host.service.stateFor(host.session.id).status === 'ready')
+  assert.notEqual(host.service.stateFor(host.session.id).prediction.id, firstId)
+  assert.equal(host.llmCalls.length, 2)
+  // History reconstruction supplies the stored route and transcript when regenerating.
+  assert.equal(host.llmCalls[1].config.provider, 'stored-p')
+  assert.equal(host.llmCalls[1].config.reasoningEffort, 'low')
+
+  const changed = await host.request('POST', `${API_PREFIX}/settings`, { reasoningEffort: 'max' })
+  assert.equal(changed.status, 200)
+  assert.deepEqual(changed.body, { ok: true, enabled: true, style: 'balanced', reasoningEffort: 'max' })
+  await waitFor(() => host.llmCalls.length === 3)
+  await waitFor(() => host.service.stateFor(host.session.id).status === 'ready')
+  assert.equal(host.llmCalls[2].config.reasoningEffort, 'max')
+  assert.equal((await host.request('GET', `${API_PREFIX}/diagnostics`)).body.latest.resolvedReasoningEffort, 'max')
+
+  assert.equal((await host.request('POST', `${API_PREFIX}/regenerate`, { sessionId: '' })).status, 400)
+  assert.equal((await host.request('GET', `${API_PREFIX}/regenerate`)).status, 405)
+  assert.equal((await host.request('POST', `${API_PREFIX}/diagnostics`, {})).status, 405)
+})
+
+test('POST /ensure predicts from stored history for an older conversation', async t => {
+  const host = makeHost(t, { events: storedEvents() })
+  const first = await host.request('POST', `${API_PREFIX}/ensure`, { sessionId: 'old-session' })
+  assert.equal(first.status, 200)
+  assert.deepEqual(first.body, { ok: true, action: 'started' })
+  await waitFor(() => host.service.stateFor('old-session').status === 'ready')
+  assert.equal(host.llmCalls.length, 1)
+  assert.equal(host.llmCalls[0].sessionId, 'old-session')
+  assert.equal(host.llmCalls[0].config.provider, 'stored-p')
+  assert.match(host.llmCalls[0].system, /Style preference — balanced/)
+
+  const existing = await host.request('POST', `${API_PREFIX}/ensure`, { sessionId: 'old-session' })
+  assert.deepEqual(existing.body, { ok: true, action: 'existing' })
+  assert.equal(host.llmCalls.length, 1)
+
+  const state = (await host.request('GET', `${API_PREFIX}/state?sessionId=old-session`)).body
+  assert.equal(state.status, 'ready')
+  const accepted = await host.request('POST', `${API_PREFIX}/accept`, { sessionId: 'old-session', predictionId: state.prediction.id })
+  assert.deepEqual(accepted.body, { ok: true })
+  const handled = await host.request('POST', `${API_PREFIX}/ensure`, { sessionId: 'old-session' })
+  assert.deepEqual(handled.body, { ok: true, action: 'handled' })
+  assert.equal(host.llmCalls.length, 1)
+
+  assert.equal((await host.request('POST', `${API_PREFIX}/ensure`, { sessionId: '' })).status, 400)
+  assert.equal((await host.request('GET', `${API_PREFIX}/ensure`)).status, 405)
 })

@@ -27,34 +27,159 @@ window.__ModuleLoader__.load({
     const IDLE_SESSION = Object.freeze({ loaded: false, enabled: true, status: 'idle', prediction: null, error: null })
     const STYLE_OPTIONS = Object.freeze(['balanced', 'proactive'])
     const normalizeStyle = value => STYLE_OPTIONS.includes(value) ? value : 'balanced'
-    const SETTINGS_INITIAL = Object.freeze({ loaded: false, enabled: true, style: 'balanced', saving: false, error: false })
+    const REASONING_EFFORT_OPTIONS = Object.freeze(['auto', 'low', 'medium', 'high', 'max'])
+    const normalizeEffort = value => REASONING_EFFORT_OPTIONS.includes(value) ? value : 'auto'
+    const SETTINGS_INITIAL = Object.freeze({ loaded: false, enabled: true, style: 'balanced', reasoningEffort: 'auto', saving: false, error: false })
+    const DIAGNOSTICS_INITIAL = Object.freeze({ loaded: false, latest: null, error: false, regenerating: false, actionError: false })
     const DICT = {
       zh: {
         'settings.group': '输入框预测',
         'settings.title': '启用输入框预测',
-        'settings.description': '助手回复结束后，用当前会话的模型额外预测你的下一句，并在空输入框内以灰字显示。按 Tab 接受为可编辑草稿，不会自动发送；输入时会暂时隐藏，清空输入框后重新出现；按 Esc 忽略，发送新消息后也会被新预测替换。长预测会自动换行，默认显示最多 3 行摘要，悬停输入框或点击聚焦即可展开全文，移开或失焦后恢复摘要。每次顶层回复会多一次模型调用。',
+        'settings.description': '助手回复结束后，用当前会话的模型额外预测你的下一句，并在空输入框内以灰字显示。按 Tab 接受为可编辑草稿，不会自动发送；输入时会暂时隐藏，清空输入框后重新出现；按 Esc 忽略，发送新消息后也会被新预测替换。长预测会自动换行，默认显示最多 3 行摘要，悬停输入框或点击聚焦即可展开全文，移开或失焦后恢复摘要。每次顶层回复会多一次模型调用。下方可查看最近一次预测状态、耗时与 token 用量，并按需重新生成。',
         'settings.style.label': '预测风格',
         'settings.style.description': '决定预测是自然跟进（均衡），还是优先给出具体的下一步动作（主动）。切换后会立即按新风格刷新当前建议。',
         'settings.style.balanced': '均衡',
         'settings.style.proactive': '主动',
         'settings.style.balanced.hint': '顺应对话自然给出确认、追问或下一步',
         'settings.style.proactive.hint': '优先给出具体的下一步动作，而不是只确认“试了/好的”',
+        'settings.effort.label': '预测推理档位',
+        'settings.effort.description': '控制生成预测时使用的推理强度：自动沿用最低可用档；低、中、高、最高会让模型更认真地梳理上下文与未完成事项，但耗时和 token 用量通常更高。所选档位会映射到当前模型最接近的支持档位。',
+        'settings.effort.auto': '自动',
+        'settings.effort.low': '低',
+        'settings.effort.medium': '中',
+        'settings.effort.high': '高',
+        'settings.effort.max': '最高',
+        'settings.effort.auto.hint': '最低可用档位（默认）',
+        'settings.effort.low.hint': '偏低推理强度',
+        'settings.effort.medium.hint': '中等推理强度',
+        'settings.effort.high.hint': '较高推理强度',
+        'settings.effort.max.hint': '模型支持的最高档',
         'settings.error': '设置读取或保存失败。',
         'settings.retry': '重试',
+        'diag.title': '最近一次预测',
+        'diag.description': '只保留本次运行中最近一次预测的内存诊断：状态、耗时与 token 用量，不写入会话或上传。',
+        'diag.regenerate': '重新生成',
+        'diag.regenerating': '重新生成中…',
+        'diag.pending': '生成中…',
+        'diag.regenerateError': '重新生成失败：会话可能仍在运行、暂时读不到历史，或功能已关闭。请稍后重试。',
+        'diag.loadError': '诊断信息读取失败。',
+        'diag.loading': '正在读取诊断…',
+        'diag.retry': '重试',
+        'diag.empty': '还没有预测记录。助手完成回复后会在这里显示状态、耗时和 token 用量。',
+        'diag.status.label': '状态',
+        'diag.time.label': '耗时',
+        'diag.tokens.label': 'Token',
+        'diag.status.pending': '生成中…',
+        'diag.status.ready': '已就绪',
+        'diag.status.accepted': '已采用',
+        'diag.status.dismissed': '已忽略',
+        'diag.status.superseded': '已被新回合取代',
+        'diag.status.cancelled': '已取消',
+        'diag.status.skipped': '已跳过',
+        'diag.status.error': '失败',
+        'diag.status.timeout': '超时',
+        'diag.skip.no-visible-reply': '最近回复没有可用的可见文本',
+        'diag.skip.declined': '模型判断没有合适的下一句',
+        'diag.skip.empty-output': '模型返回了空内容',
+        'diag.skip.too-long': '预测超过 500 字上限',
+        'diag.skip.unusable-output': '模型输出无法整理成可用建议',
+        'diag.skip.length': '输出达到 token 上限而被截断',
+        'diag.skip.finish': '生成被中断（{kind}）',
+        'diag.skip.other': '{reason}',
+        'diag.tokens.total': '{total} tokens',
+        'diag.tokens.breakdown': '输入 {input} · 输出 {output}',
+        'diag.tokens.unavailable': '未上报',
+        'diag.errorDetail': '错误：{message}',
+        'diag.preview': '上条建议：{text}',
+        'diag.meta.model': '模型：{provider} / {model}',
+        'diag.meta.effort': '推理：{effort}',
+        'diag.meta.style': '风格：{style}',
+        'diag.effortResolved': '{resolved}（选择：{requested}）',
+        'effort.auto': '自动',
+        'effort.low': '低',
+        'effort.medium': '中',
+        'effort.high': '高',
+        'effort.xhigh': '超高',
+        'effort.max': '最高',
+        'effort.minimal': '极低',
+        'effort.off': '关闭',
+        'effort.none': '关闭',
+        'effort.disabled': '关闭',
         'announce.prediction': '预测：{text}（按 Tab 接受，按 Esc 忽略）',
       },
       en: {
         'settings.group': 'Composer predictions',
         'settings.title': 'Enable composer predictions',
-        'settings.description': 'After the assistant finishes a reply, its prediction of your next message is shown in gray inside the empty composer, using this conversation\'s model. Press Tab to accept it as an editable draft; it is never sent automatically. Typing hides it temporarily and clearing the composer brings it back; press Esc to dismiss it, or send a new message and it will be replaced. Longer predictions wrap onto multiple lines: up to 3 lines are shown at rest, and hovering the input or focusing the composer expands the full preview; moving away or blurring collapses it again. Each top-level reply costs one extra model call.',
+        'settings.description': 'After the assistant finishes a reply, its prediction of your next message is shown in gray inside the empty composer, using this conversation\'s model. Press Tab to accept it as an editable draft; it is never sent automatically. Typing hides it temporarily and clearing the composer brings it back; press Esc to dismiss it, or send a new message and it will be replaced. Longer predictions wrap onto multiple lines: up to 3 lines are shown at rest, and hovering the input or focusing the composer expands the full preview; moving away or blurring collapses it again. Each top-level reply costs one extra model call. Below you can check the latest prediction\'s status, elapsed time, and token usage, and regenerate it on demand.',
         'settings.style.label': 'Prediction style',
         'settings.style.description': 'Choose whether predictions follow the conversation naturally (Balanced) or lead with a concrete next action (Proactive). Switching refreshes the current suggestion immediately.',
         'settings.style.balanced': 'Balanced',
         'settings.style.proactive': 'Proactive',
         'settings.style.balanced.hint': 'A natural confirmation, follow-up question, or next step in tune with the exchange',
         'settings.style.proactive.hint': 'Lead with a concrete next action instead of a bare acknowledgement',
+        'settings.effort.label': 'Prediction reasoning effort',
+        'settings.effort.description': 'Controls how much reasoning the prediction call uses: Auto keeps the least expensive level; Low, Medium, High, and Max help the model track context and unfinished items more carefully, usually with more latency and tokens. The choice maps to the nearest effort supported by the active model.',
+        'settings.effort.auto': 'Auto',
+        'settings.effort.low': 'Low',
+        'settings.effort.medium': 'Medium',
+        'settings.effort.high': 'High',
+        'settings.effort.max': 'Max',
+        'settings.effort.auto.hint': 'Least expensive supported level (default)',
+        'settings.effort.low.hint': 'Light reasoning effort',
+        'settings.effort.medium.hint': 'Moderate reasoning effort',
+        'settings.effort.high.hint': 'High reasoning effort',
+        'settings.effort.max.hint': 'Highest effort supported by the model',
         'settings.error': 'Could not load or save this setting.',
         'settings.retry': 'Try again',
+        'diag.title': 'Latest prediction',
+        'diag.description': 'In-memory diagnostics for the latest prediction in this app run: status, elapsed time, and token usage. Nothing is written to the session or uploaded.',
+        'diag.regenerate': 'Regenerate',
+        'diag.regenerating': 'Regenerating…',
+        'diag.pending': 'Generating…',
+        'diag.regenerateError': 'Could not regenerate: the session may still be running, its history may be unavailable, or the feature may be off. Try again shortly.',
+        'diag.loadError': 'Could not read diagnostics.',
+        'diag.loading': 'Loading diagnostics…',
+        'diag.retry': 'Try again',
+        'diag.empty': 'No prediction yet. After the assistant finishes a reply, its status, elapsed time, and token usage will appear here.',
+        'diag.status.label': 'Status',
+        'diag.time.label': 'Elapsed',
+        'diag.tokens.label': 'Tokens',
+        'diag.status.pending': 'Generating…',
+        'diag.status.ready': 'Ready',
+        'diag.status.accepted': 'Accepted',
+        'diag.status.dismissed': 'Dismissed',
+        'diag.status.superseded': 'Replaced by a newer turn',
+        'diag.status.cancelled': 'Cancelled',
+        'diag.status.skipped': 'Skipped',
+        'diag.status.error': 'Failed',
+        'diag.status.timeout': 'Timed out',
+        'diag.skip.no-visible-reply': 'The latest reply has no visible text to follow',
+        'diag.skip.declined': 'The model judged that no next message is suitable',
+        'diag.skip.empty-output': 'The model returned an empty response',
+        'diag.skip.too-long': 'The prediction exceeded the 500-character cap',
+        'diag.skip.unusable-output': 'The model output could not be cleaned into a usable suggestion',
+        'diag.skip.length': 'Output hit the token limit and was truncated',
+        'diag.skip.finish': 'Generation was interrupted ({kind})',
+        'diag.skip.other': '{reason}',
+        'diag.tokens.total': '{total} tokens',
+        'diag.tokens.breakdown': 'input {input} · output {output}',
+        'diag.tokens.unavailable': 'Not reported',
+        'diag.errorDetail': 'Error: {message}',
+        'diag.preview': 'Last suggestion: {text}',
+        'diag.meta.model': 'Model: {provider} / {model}',
+        'diag.meta.effort': 'Reasoning: {effort}',
+        'diag.meta.style': 'Style: {style}',
+        'diag.effortResolved': '{resolved} (selected: {requested})',
+        'effort.auto': 'Auto',
+        'effort.low': 'Low',
+        'effort.medium': 'Medium',
+        'effort.high': 'High',
+        'effort.xhigh': 'Extra high',
+        'effort.max': 'Max',
+        'effort.minimal': 'Minimal',
+        'effort.off': 'Off',
+        'effort.none': 'Off',
+        'effort.disabled': 'Off',
         'announce.prediction': 'Prediction: {text} (press Tab to accept, press Esc to dismiss)',
       },
     }
@@ -85,6 +210,29 @@ window.__ModuleLoader__.load({
 .dcp-style-option:disabled{cursor:default;opacity:0.5}
 .dcp-style-option:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary)));outline-offset:1px}
 @media (max-width:520px){.dcp-set-row{flex-wrap:wrap;gap:12px}.dcp-style-group{align-self:flex-start}}
+.dcp-effort-group{flex-wrap:wrap}
+.dcp-effort-group .dcp-style-option{padding:0 9px}
+.dcp-diag{margin-top:2px;padding:16px 0 4px;border-top:1px solid var(--dsw-alias-border-l2);display:flex;flex-direction:column;gap:10px}
+.dcp-diag-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.dcp-regen{box-sizing:border-box;height:28px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,transparent);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;white-space:nowrap;cursor:pointer;flex:none}
+.dcp-regen:hover:not(:disabled){background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2))}
+.dcp-regen:disabled{cursor:default;opacity:0.5}
+.dcp-regen:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary)));outline-offset:1px}
+.dcp-diag-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.85fr) minmax(0,1.2fr);gap:8px}
+.dcp-diag-cell{display:flex;flex-direction:column;gap:3px;min-width:0;padding:9px 10px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2))}
+.dcp-diag-label{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary))}
+.dcp-diag-value{display:flex;align-items:center;gap:6px;font-size:13px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;min-width:0;overflow-wrap:anywhere}
+.dcp-diag-note{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.dcp-diag-note-error{color:var(--dsw-alias-state-error-primary,var(--dsw-alias-label-secondary))}
+.dcp-diag-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary))}
+.dcp-diag[data-status='active'] .dcp-diag-dot{background:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary))}
+.dcp-diag[data-status='success'] .dcp-diag-dot{background:var(--dsw-alias-state-success-primary,var(--dsw-alias-brand-primary))}
+.dcp-diag[data-status='warning'] .dcp-diag-dot{background:var(--dsw-alias-state-warning-primary,var(--dsw-alias-brand-primary))}
+.dcp-diag[data-status='error'] .dcp-diag-dot{background:var(--dsw-alias-state-error-primary,var(--dsw-alias-brand-primary))}
+.dcp-diag-preview{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
+.dcp-diag-meta{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));overflow-wrap:anywhere}
+.dcp-diag-empty{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+@media (max-width:520px){.dcp-diag-grid{grid-template-columns:1fr}.dcp-regen{align-self:flex-start}}
 .dcp-switch{box-sizing:border-box;position:relative;flex:0 0 auto;width:36px;height:20px;padding:2px;border:0;border-radius:999px;corner-shape:round;background:var(--dsw-alias-border-l3,var(--dsw-alias-border-l2));cursor:pointer}
 .dcp-switch[aria-checked='true']{background:var(--dsw-alias-brand-primary)}
 .dcp-switch:disabled{cursor:default;opacity:0.5}
@@ -105,15 +253,20 @@ window.__ModuleLoader__.load({
         this.states = new Map()
         this.listeners = new Set()
         this.settings = SETTINGS_INITIAL
+        this.diagnostics = DIAGNOSTICS_INITIAL
         this.watchers = new Map()
         this.running = new Map()
         this.planActive = new Map()
         this.cards = new Map()
         this.suppressed = new Map()
+        this.ensuring = new Set()
+        this.ensureWarned = new Set()
         this.ghostKey = ''
         this.onGhostsChanged = null
         this.disposed = false
         this.settingsLoading = false
+        this.diagnosticsLoading = false
+        this.diagnosticsQueued = false
         this.lastFailedPatch = null
         this.subscribe = (listener) => {
           this.listeners.add(listener)
@@ -138,9 +291,21 @@ window.__ModuleLoader__.load({
       setSettings(patch) {
         const next = Object.freeze({ ...this.settings, ...patch })
         if (next.loaded === this.settings.loaded && next.enabled === this.settings.enabled
-          && next.style === this.settings.style && next.saving === this.settings.saving
+          && next.style === this.settings.style && next.reasoningEffort === this.settings.reasoningEffort
+          && next.saving === this.settings.saving
           && next.error === this.settings.error) return
         this.settings = next
+        this.notify()
+      }
+
+      getDiagnostics = () => this.diagnostics
+
+      setDiagnostics(patch) {
+        const next = Object.freeze({ ...this.diagnostics, ...patch })
+        if (next.loaded === this.diagnostics.loaded && next.latest === this.diagnostics.latest
+          && next.error === this.diagnostics.error && next.regenerating === this.diagnostics.regenerating
+          && next.actionError === this.diagnostics.actionError) return
+        this.diagnostics = next
         this.notify()
       }
 
@@ -361,6 +526,35 @@ window.__ModuleLoader__.load({
         if (watcher !== undefined && typeof watcher.kick === 'function') watcher.kick()
       }
 
+      /**
+       * Ask the Host for a suggestion on a just-opened conversation when no
+       * local state exists yet. The Host is idempotent: it only starts a call
+       * for a settled reply that was not already attempted, dismissed, or
+       * accepted in this app run.
+       */
+      async ensurePrediction(sessionId) {
+        if (this.disposed || typeof sessionId !== 'string' || sessionId === '') return
+        if (this.ensuring.has(sessionId)) return
+        const state = this.getSession(sessionId)
+        if (state.loaded !== true || state.enabled === false || state.status !== 'idle') return
+        this.ensuring.add(sessionId)
+        try {
+          const data = await this.request('/ensure', {
+            method: 'POST',
+            body: JSON.stringify({ sessionId }),
+          })
+          if (!this.disposed && data?.ok === true && data.action === 'started') this.nudge(sessionId)
+          if (!this.disposed) this.ensureWarned.delete(sessionId)
+        } catch (error) {
+          if (!this.disposed && !this.ensureWarned.has(sessionId)) {
+            this.ensureWarned.add(sessionId)
+            console.warn('[composer-predictions] could not request an on-demand prediction: ' + (error instanceof Error ? error.message : String(error)))
+          }
+        } finally {
+          this.ensuring.delete(sessionId)
+        }
+      }
+
       /** A turn boundary changes whether a suggestion may be shown at all. */
       setRunning(sessionId, running) {
         const previous = this.running.get(sessionId)
@@ -381,6 +575,7 @@ window.__ModuleLoader__.load({
           this.lastFailedPatch = null
           this.setSettings({
             loaded: true, enabled: data?.enabled !== false, style: normalizeStyle(data?.style),
+            reasoningEffort: normalizeEffort(data?.reasoningEffort),
             saving: false, error: false,
           })
         } catch {
@@ -391,9 +586,10 @@ window.__ModuleLoader__.load({
       }
 
       /** Commit a confirmed settings save into the shared snapshot and Session states. */
-      applySettings(nextEnabled, nextStyle) {
+      applySettings(nextEnabled, nextStyle, nextReasoningEffort) {
         this.setSettings({
-          loaded: true, enabled: nextEnabled, style: normalizeStyle(nextStyle), saving: false, error: false,
+          loaded: true, enabled: nextEnabled, style: normalizeStyle(nextStyle),
+          reasoningEffort: normalizeEffort(nextReasoningEffort), saving: false, error: false,
         })
         for (const sessionId of [...this.states.keys()]) {
           if (!nextEnabled) this.patchSession(sessionId, { enabled: false, status: 'disabled', prediction: null, error: null })
@@ -414,7 +610,7 @@ window.__ModuleLoader__.load({
           if (this.disposed) return false
           if (data?.ok !== true) throw new Error(data?.error ?? 'settings were refused')
           this.lastFailedPatch = null
-          this.applySettings(data.enabled !== false, data.style)
+          this.applySettings(data.enabled !== false, data.style, data.reasoningEffort)
           return true
         } catch (error) {
           this.lastFailedPatch = patch
@@ -432,6 +628,62 @@ window.__ModuleLoader__.load({
         if (!STYLE_OPTIONS.includes(next)) return false
         if (this.settings.style === next) return true
         return this.saveSettings({ style: next })
+      }
+
+      async setReasoningEffort(next) {
+        if (!REASONING_EFFORT_OPTIONS.includes(next)) return false
+        if (this.settings.reasoningEffort === next) return true
+        return this.saveSettings({ reasoningEffort: next })
+      }
+
+      /** Read the latest-run diagnostics while the Settings dialog is open. */
+      async loadDiagnostics() {
+        if (this.disposed) return
+        if (this.diagnosticsLoading) {
+          this.diagnosticsQueued = true
+          return
+        }
+        this.diagnosticsLoading = true
+        try {
+          const data = await this.request('/diagnostics')
+          if (this.disposed) return
+          const latest = data !== null && typeof data === 'object' && data.latest !== null && typeof data.latest === 'object'
+            ? data.latest : null
+          this.setDiagnostics({ loaded: true, latest, error: false })
+        } catch {
+          if (!this.disposed) this.setDiagnostics({ loaded: true, error: true })
+        } finally {
+          this.diagnosticsLoading = false
+          if (this.diagnosticsQueued && !this.disposed) {
+            this.diagnosticsQueued = false
+            void this.loadDiagnostics()
+          }
+        }
+      }
+
+      /** Ask the Host to regenerate the latest suggestion; wake its watcher. */
+      async regeneratePrediction() {
+        if (this.disposed || this.diagnostics.regenerating) return false
+        const latest = this.diagnostics.latest
+        if (latest === null || typeof latest.sessionId !== 'string' || latest.sessionId === '') return false
+        this.setDiagnostics({ regenerating: true, actionError: false })
+        try {
+          const data = await this.request('/regenerate', {
+            method: 'POST',
+            body: JSON.stringify({ sessionId: latest.sessionId }),
+          })
+          if (data?.ok !== true) throw new Error(typeof data?.reason === 'string' ? data.reason : 'regenerate refused')
+          if (this.disposed) return false
+          this.nudge(latest.sessionId)
+          await this.loadDiagnostics()
+          return true
+        } catch (error) {
+          if (!this.disposed) this.setDiagnostics({ regenerating: false, actionError: true })
+          console.warn('[composer-predictions] could not regenerate the prediction: ' + (error instanceof Error ? error.message : String(error)))
+          return false
+        } finally {
+          if (!this.disposed && this.diagnostics.regenerating) this.setDiagnostics({ regenerating: false })
+        }
       }
 
       /** Retry the failed save when there was one; otherwise reload the settings. */
@@ -474,6 +726,8 @@ window.__ModuleLoader__.load({
         this.listeners.clear()
         this.cards.clear()
         this.suppressed.clear()
+        this.ensuring.clear()
+        this.ensureWarned.clear()
       }
     }
 
@@ -532,6 +786,24 @@ window.__ModuleLoader__.load({
           if (typeof sessionId !== 'string' || sessionId === '') return undefined
           return runtime.watch(sessionId)
         }, [sessionId])
+
+        // Opening a previous conversation (or restoring after an app restart)
+        // leaves this Session idle with no in-memory suggestion. Once its
+        // composer is settled and empty, ask the Host to derive one from the
+        // stored reply; the Host deduplicates already-handled turns.
+        useEffect(() => {
+          if (typeof sessionId !== 'string' || sessionId === '') return undefined
+          if (state.loaded !== true || state.enabled === false || state.status !== 'idle' || state.error !== null) return undefined
+          if (running || planActive === true || draft !== '' || hasAttachments || phase !== 'plain') return undefined
+          let cancelled = false
+          const timer = setTimeout(() => {
+            if (!cancelled) void runtime.ensurePrediction(sessionId)
+          }, 400)
+          return () => {
+            cancelled = true
+            clearTimeout(timer)
+          }
+        }, [sessionId, state.loaded, state.status, state.enabled, state.error, running, planActive, draft, hasAttachments, phase])
 
         useEffect(() => {
           if (typeof sessionId !== 'string' || sessionId === '') return
@@ -621,16 +893,75 @@ window.__ModuleLoader__.load({
     }
 
     function makeSettings(runtime) {
+      const EFFORT_KEYS = new Set(['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'minimal', 'off', 'none', 'disabled'])
+      const SKIP_KEYS = new Set(['no-visible-reply', 'declined', 'empty-output', 'too-long', 'unusable-output'])
+      const formatElapsed = value => {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
+        if (value < 1000) return `${Math.round(value)} ms`
+        const seconds = value / 1000
+        return `${seconds.toFixed(seconds < 10 ? 2 : 1)} s`
+      }
+      const formatCount = value => typeof value === 'number' && Number.isFinite(value)
+        ? Math.round(value).toLocaleString('en-US') : '0'
+      const effortLabel = (value, t) => {
+        if (typeof value !== 'string' || value === '') return '—'
+        if (value === 'none') return t('effort.off')
+        return EFFORT_KEYS.has(value) ? t('effort.' + value) : value
+      }
+      const skipReasonLabel = (reason, t) => {
+        if (typeof reason !== 'string' || reason === '') return ''
+        if (SKIP_KEYS.has(reason)) return t('diag.skip.' + reason)
+        if (reason === 'finish:length') return t('diag.skip.length')
+        if (reason.startsWith('finish:')) return t('diag.skip.finish', { kind: reason.slice(7) })
+        return t('diag.skip.other', { reason })
+      }
+      const statusTone = status => status === 'pending' ? 'active'
+        : status === 'ready' || status === 'accepted' ? 'success'
+          : status === 'skipped' ? 'warning'
+            : status === 'error' || status === 'timeout' ? 'error' : 'neutral'
+
       return function PredictionSettings({ t }) {
         const settings = useSyncExternalStore(runtime.subscribe, runtime.getSettings, runtime.getSettings)
+        const diagnostics = useSyncExternalStore(runtime.subscribe, runtime.getDiagnostics, runtime.getDiagnostics)
         const descriptionId = useId()
         const styleDescriptionId = useId()
+        const effortDescriptionId = useId()
         useEffect(() => { runtime.loadSettings() }, [])
+        // Diagnostics are only polled while General Settings is mounted, so an
+        // idle app does no extra diagnostics traffic. 1.2s keeps a pending run
+        // visibly transitioning to ready/failed without busy-looping.
+        useEffect(() => {
+          void runtime.loadDiagnostics()
+          const timer = setInterval(() => { void runtime.loadDiagnostics() }, 1200)
+          return () => clearInterval(timer)
+        }, [])
         // While the persisted values are unknown or a write failed, controls are
         // locked: toggling without knowing the real state could invert intent.
         // Retry either re-loads or re-sends the failed patch.
         const disabled = settings.saving || !settings.loaded || settings.error === true
         const retry = () => { void runtime.retrySettings() }
+        const latest = diagnostics.latest
+        const status = latest !== null && typeof latest.status === 'string' ? latest.status : null
+        const statusLabel = status === null ? '' : t('diag.status.' + status)
+        const skipDetail = latest !== null && status === 'skipped' ? skipReasonLabel(latest.skipped, t) : ''
+        const errorDetail = latest !== null && (status === 'error' || status === 'timeout')
+          && typeof latest.error === 'string' && latest.error !== '' ? latest.error : null
+        const tokens = latest !== null && latest.tokens !== null && typeof latest.tokens === 'object'
+          && typeof latest.tokens.totalTokens === 'number' ? latest.tokens : null
+        const requestedEffort = normalizeEffort(latest?.reasoningEffort)
+        const resolvedEffort = typeof latest?.resolvedReasoningEffort === 'string' && latest.resolvedReasoningEffort !== ''
+          ? latest.resolvedReasoningEffort : null
+        const effortText = resolvedEffort === null
+          ? effortLabel(requestedEffort, t)
+          : requestedEffort !== 'auto' && resolvedEffort === requestedEffort
+            ? effortLabel(resolvedEffort, t)
+            : t('diag.effortResolved', { resolved: effortLabel(resolvedEffort, t), requested: effortLabel(requestedEffort, t) })
+        const pending = status === 'pending'
+        const canRegenerate = settings.enabled === true && settings.loaded && !settings.saving
+          && settings.error !== true && diagnostics.loaded && diagnostics.error !== true
+          && latest !== null && latest.canRegenerate === true && !pending && !diagnostics.regenerating
+        const regenerateLabel = diagnostics.regenerating ? t('diag.regenerating')
+          : pending ? t('diag.pending') : t('diag.regenerate')
         return h('div', { className: 'dcp-settings' },
           h('div', { className: 'dcp-set-row' },
             h('div', { className: 'dcp-set-text' },
@@ -659,12 +990,87 @@ window.__ModuleLoader__.load({
               onClick: () => { void runtime.setStyle(id) },
             }, t('settings.style.' + id)))),
           ),
+          h('div', { className: 'dcp-set-row' },
+            h('div', { className: 'dcp-set-text' },
+              h('div', { className: 'dcp-set-title' }, t('settings.effort.label')),
+              h('div', { className: 'dcp-set-desc', id: effortDescriptionId }, t('settings.effort.description')),
+            ),
+            h('div', {
+              className: 'dcp-style-group dcp-effort-group', role: 'group',
+              'aria-label': t('settings.effort.label'), 'aria-describedby': effortDescriptionId,
+            }, REASONING_EFFORT_OPTIONS.map(id => h('button', {
+              key: id, type: 'button', className: 'dcp-style-option',
+              'aria-pressed': settings.reasoningEffort === id, 'aria-label': t('settings.effort.' + id),
+              title: t('settings.effort.' + id + '.hint'), disabled,
+              onClick: () => { void runtime.setReasoningEffort(id) },
+            }, t('settings.effort.' + id)))),
+          ),
           settings.error
             ? h('div', { className: 'dcp-set-error', role: 'alert' },
               h('span', null, t('settings.error')),
               h('button', { type: 'button', className: 'dcp-retry', onClick: retry }, t('settings.retry')),
             )
             : null,
+          h('div', { className: 'dcp-diag', 'data-status': diagnostics.error ? 'error' : statusTone(status) },
+            h('div', { className: 'dcp-diag-head' },
+              h('div', { className: 'dcp-set-text' },
+                h('div', { className: 'dcp-set-title' }, t('diag.title')),
+                h('div', { className: 'dcp-set-desc' }, t('diag.description')),
+              ),
+              h('button', {
+                type: 'button', className: 'dcp-regen', disabled: !canRegenerate,
+                onClick: () => { void runtime.regeneratePrediction() },
+              }, regenerateLabel),
+            ),
+            diagnostics.actionError
+              ? h('div', { className: 'dcp-diag-note dcp-diag-note-error', role: 'alert' }, t('diag.regenerateError'))
+              : null,
+            diagnostics.error
+              ? h('div', { className: 'dcp-set-error', role: 'alert' },
+                h('span', null, t('diag.loadError')),
+                h('button', { type: 'button', className: 'dcp-retry', onClick: () => { void runtime.loadDiagnostics() } }, t('diag.retry')),
+              )
+              : latest === null
+                ? h('div', { className: 'dcp-diag-empty' }, diagnostics.loaded ? t('diag.empty') : t('diag.loading'))
+                : h(Fragment, null,
+                  h('div', { className: 'dcp-diag-grid' },
+                    h('div', { className: 'dcp-diag-cell' },
+                      h('span', { className: 'dcp-diag-label' }, t('diag.status.label')),
+                      h('span', { className: 'dcp-diag-value' },
+                        h('span', { className: 'dcp-diag-dot', 'aria-hidden': 'true' }),
+                        statusLabel,
+                      ),
+                      skipDetail !== '' ? h('span', { className: 'dcp-diag-note' }, skipDetail) : null,
+                    ),
+                    h('div', { className: 'dcp-diag-cell' },
+                      h('span', { className: 'dcp-diag-label' }, t('diag.time.label')),
+                      h('span', { className: 'dcp-diag-value' }, formatElapsed(latest.elapsedMs)),
+                    ),
+                    h('div', { className: 'dcp-diag-cell' },
+                      h('span', { className: 'dcp-diag-label' }, t('diag.tokens.label')),
+                      h('span', { className: 'dcp-diag-value' }, tokens === null
+                        ? t('diag.tokens.unavailable')
+                        : t('diag.tokens.total', { total: formatCount(tokens.totalTokens) })),
+                      tokens === null ? null : h('span', { className: 'dcp-diag-note' }, t('diag.tokens.breakdown', {
+                        input: formatCount(tokens.inputTokens), output: formatCount(tokens.outputTokens),
+                      })),
+                    ),
+                  ),
+                  errorDetail === null ? null : h('div', { className: 'dcp-diag-note dcp-diag-note-error' }, t('diag.errorDetail', { message: errorDetail })),
+                  typeof latest.preview === 'string' && latest.preview !== ''
+                    ? h('div', { className: 'dcp-diag-preview' }, t('diag.preview', { text: latest.preview }))
+                    : null,
+                  h('div', { className: 'dcp-diag-meta' },
+                    typeof latest.provider === 'string' && latest.provider !== '' && typeof latest.model === 'string' && latest.model !== ''
+                      ? h('span', null, t('diag.meta.model', { provider: latest.provider, model: latest.model }))
+                      : null,
+                    h('span', null, t('diag.meta.effort', { effort: effortText })),
+                    typeof latest.style === 'string' && latest.style !== ''
+                      ? h('span', null, t('diag.meta.style', { style: t('settings.style.' + (STYLE_OPTIONS.includes(latest.style) ? latest.style : 'balanced')) }))
+                      : null,
+                  ),
+                ),
+          ),
         )
       }
     }

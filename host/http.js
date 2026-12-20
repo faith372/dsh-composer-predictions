@@ -1,5 +1,6 @@
 /** Loopback-authenticated JSON routes consumed by the browser half. */
 import { STYLE_IDS } from './prompt.js'
+import { REASONING_EFFORT_IDS } from './service.js'
 
 export const API_PREFIX = '/api/dsh-composer-predictions'
 const MAX_BODY_BYTES = 16 * 1024
@@ -66,7 +67,7 @@ export function registerRoutes(ctx, service) {
 
   add('/settings', async (req, res) => {
     if (req.method === 'GET' || req.method === 'HEAD') {
-      sendJson(res, 200, { enabled: service.enabled, style: service.style })
+      sendJson(res, 200, service.preferences())
       return
     }
     if (req.method !== 'POST') {
@@ -84,10 +85,61 @@ export function registerRoutes(ctx, service) {
         if (!STYLE_IDS.includes(body.style)) throw Object.assign(new Error('style must be one of: ' + STYLE_IDS.join(', ')), { status: 400 })
         patch.style = body.style
       }
+      if (Object.hasOwn(body, 'reasoningEffort')) {
+        if (!REASONING_EFFORT_IDS.includes(body.reasoningEffort)) {
+          throw Object.assign(new Error('reasoningEffort must be one of: ' + REASONING_EFFORT_IDS.join(', ')), { status: 400 })
+        }
+        patch.reasoningEffort = body.reasoningEffort
+      }
       if (Object.keys(patch).length === 0) throw Object.assign(new Error('nothing to update'), { status: 400 })
-      if (patch.style !== undefined) await service.setStyle(patch.style)
-      if (patch.enabled !== undefined) await service.setEnabled(patch.enabled)
-      sendJson(res, 200, { ok: true, enabled: service.enabled, style: service.style })
+      const applied = await service.applyPreferences(patch)
+      sendJson(res, 200, { ok: true, ...applied })
+    } catch (error) {
+      failure(res, error)
+    }
+  })
+
+  add('/diagnostics', async (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      sendJson(res, 405, { ok: false, error: 'method not allowed' })
+      return
+    }
+    sendJson(res, 200, service.diagnosticsFor())
+  })
+
+  add('/ensure', async (req, res) => {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'method not allowed' })
+      return
+    }
+    try {
+      const body = await readJson(req)
+      if (typeof body.sessionId !== 'string' || body.sessionId === '') {
+        sendJson(res, 400, { ok: false, error: 'sessionId is required' })
+        return
+      }
+      sendJson(res, 200, await service.ensurePrediction(body.sessionId))
+    } catch (error) {
+      failure(res, error)
+    }
+  })
+
+  add('/regenerate', async (req, res) => {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'method not allowed' })
+      return
+    }
+    try {
+      const body = await readJson(req)
+      let sessionId
+      if (Object.hasOwn(body, 'sessionId')) {
+        if (typeof body.sessionId !== 'string' || body.sessionId === '') {
+          sendJson(res, 400, { ok: false, error: 'sessionId must be a non-empty string when provided' })
+          return
+        }
+        sessionId = body.sessionId
+      }
+      sendJson(res, 200, await service.regenerate(sessionId))
     } catch (error) {
       failure(res, error)
     }

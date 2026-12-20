@@ -9,7 +9,7 @@ import { PredictionService, normalizeConfig } from './host/service.js'
 import { registerRoutes } from './host/http.js'
 
 export const name = 'dsh-composer-predictions'
-export const inject = ['webServer', 'llm']
+export const inject = ['webServer', 'llm', 'sessionQuery']
 
 /**
  * @param {any} ctx - Host plugin context.

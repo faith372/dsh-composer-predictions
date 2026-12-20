@@ -1,6 +1,6 @@
 {
   "name": "dsh-composer-predictions",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "private": true,
   "description": "Immediate next-message suggestions for DeepSeek Harness, with dynamic reasoning effort, three prediction styles, an optional history trigger and usage diagnostics. Tab inserts an editable draft. Esc dismisses it.",
   "license": "MIT",

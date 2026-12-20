@@ -7,7 +7,7 @@
  *  - conversation.composer.dock hosts a headless controller (no visible row)
  *    that binds Tab/Esc, watches running/draft state, and renders only a
  *    visually hidden live region;
- *  - settings.general.group adds the General → Composer predictions toggle.
+ *  - settings.section provides an independent Composer predictions page.
  *
  * The placeholder chain entry is registered only while a suggestion is
  * actually visible: chain selectors are pure functions of the owner props and
@@ -19,10 +19,11 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { Fragment, useCallback, useEffect, useId, useRef, useSyncExternalStore } = React
+    const { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore } = React
 
     const API = '/api/dsh-composer-predictions'
     const NS = 'composer-predictions'
+    const SECTION_ID = 'composer-predictions'
     const STYLE_ATTR = 'data-dsh-composer-predictions'
     const IDLE_SESSION = Object.freeze({ loaded: false, enabled: true, status: 'idle', prediction: null, error: null })
     const STYLE_OPTIONS = Object.freeze(['natural', 'balanced', 'proactive'])
@@ -35,7 +36,7 @@ window.__ModuleLoader__.load({
       zh: {
         'settings.group': '输入框预测',
         'settings.title': '启用输入框预测',
-        'settings.description': '默认在助手回复完成后立即预测下一句，消耗额外模型额度。按 Tab 采纳为草稿，按 Esc 忽略。输入时暂时隐藏，不会自动发送。',
+        'settings.description': '助手回复后，在空输入框中显示下一句建议。按 Tab 填入草稿，按 Esc 忽略。不会自动发送。模型预测会消耗额外额度。',
         'settings.style.label': '预测风格',
         'settings.style.description': '自然贴近你的语气，均衡侧重追问，主动侧重未完成的具体任务。',
         'settings.style.balanced': '均衡',
@@ -43,7 +44,7 @@ window.__ModuleLoader__.load({
         'settings.style.balanced.hint': '顺应对话自然给出确认、追问或下一步',
         'settings.style.proactive.hint': '优先给出具体的下一步动作，而不是只确认“试了/好的”',
         'settings.effort.label': '预测推理档位',
-        'settings.effort.description': '动态优先用低档，复杂问题用最高档。等待你提供实测结果或授权时可留空。自动始终选最低可用档。也可以固定档位，模型不支持时会选择相近档位。',
+        'settings.effort.description': '动态根据上下文选档，需要你授权或提供个人信息时优先给出本地追问。自动使用最低可用档。',
         'settings.effort.auto': '自动',
         'settings.effort.low': '低',
         'settings.effort.medium': '中',
@@ -111,12 +112,16 @@ window.__ModuleLoader__.load({
         'settings.history': '打开旧对话时预测',
         'settings.history.hint': '打开旧对话并停留约 80 毫秒后，若输入框为空则开始预测。关闭后仍可手动重新生成。',
         'diag.context': '上下文 {count} 字符',
-        'diag.skip.consent': '操作需要你本人授权，未调用模型',
-        'diag.skip.observation': '等待你提供实际观察结果，未调用模型',
-        'diag.skip.personal-value': '等待你提供个人数值，未调用模型',
+        'diag.local': '本地建议',
+        'diag.local.consent': '需本人授权，未调用模型',
+        'diag.local.observation': '需提供观察结果，未调用模型',
+        'diag.local.personal-value': '需确认预算，未调用模型',
+        'diag.local.clarification': '改用本地追问，保留你的决定权',
+        'diag.local.error': '模型不可用',
+        'diag.local.timeout': '模型超时',
         'diag.skip.closed': '用户已明确结束对话，未调用模型',
         'settings.effort.dynamic': '动态',
-        'settings.effort.dynamic.hint': '简单跟进用低档，复杂约束用最高档，部分问题需本人回答',
+        'settings.effort.dynamic.hint': '简单跟进用低档，复杂约束用最高档，需要本人确认时给出追问',
         'effort.dynamic': '动态',
         'diag.dynamic.direct': '直接跟进',
         'diag.dynamic.approval': '涉及操作授权',
@@ -131,7 +136,7 @@ window.__ModuleLoader__.load({
       en: {
         'settings.group': 'Composer predictions',
         'settings.title': 'Enable composer predictions',
-        'settings.description': 'By default an extra model call starts as soon as the assistant finishes. Tab inserts a draft, Esc dismisses it. Typing hides it. Nothing is sent automatically.',
+        'settings.description': 'Suggestions appear in the empty composer after a reply. Tab inserts a draft and Esc dismisses it. Nothing is sent automatically. Model predictions use extra capacity.',
         'settings.style.label': 'Prediction style',
         'settings.style.description': 'Natural mirrors your phrasing. Balanced favors relevant follow-ups. Proactive focuses on unfinished work.',
         'settings.style.balanced': 'Balanced',
@@ -139,7 +144,7 @@ window.__ModuleLoader__.load({
         'settings.style.balanced.hint': 'A natural confirmation, follow-up question, or next step in tune with the exchange',
         'settings.style.proactive.hint': 'Lead with a concrete next action instead of a bare acknowledgement',
         'settings.effort.label': 'Prediction reasoning effort',
-        'settings.effort.description': 'Dynamic favors Low, uses Max for complex turns and may abstain for personal facts or consent. Auto uses the lowest available effort. Fixed levels map to a supported level.',
+        'settings.effort.description': 'Dynamic chooses an effort per turn and suggests a local question for missing personal details or consent. Auto uses the lowest available effort.',
         'settings.effort.auto': 'Auto',
         'settings.effort.low': 'Low',
         'settings.effort.medium': 'Medium',
@@ -207,12 +212,16 @@ window.__ModuleLoader__.load({
         'settings.history': 'Predict in older conversations',
         'settings.history.hint': 'Request a prediction after about 80 ms in an empty composer. Manual regeneration remains available.',
         'diag.context': 'Context {count} chars',
-        'diag.skip.consent': 'Your authorization is required. No model call.',
-        'diag.skip.observation': 'Waiting for your observation. No model call.',
-        'diag.skip.personal-value': 'Waiting for a personal value. No model call.',
+        'diag.local': 'Local suggestion',
+        'diag.local.consent': 'Needs your consent. No model call.',
+        'diag.local.observation': 'Needs your observation. No model call.',
+        'diag.local.personal-value': 'Needs your budget. No model call.',
+        'diag.local.clarification': 'Used a local question to leave the decision to you.',
+        'diag.local.error': 'Model unavailable',
+        'diag.local.timeout': 'Model timed out',
         'diag.skip.closed': 'User ended the conversation. No model call.',
         'settings.effort.dynamic': 'Dynamic',
-        'settings.effort.dynamic.hint': 'Low for direct follow-ups, Max for complex context. Some questions require your input.',
+        'settings.effort.dynamic.hint': 'Low for direct follow-ups, Max for complex context. Suggests questions when your input is needed.',
         'effort.dynamic': 'Dynamic',
         'diag.dynamic.direct': 'Direct follow-up',
         'diag.dynamic.approval': 'Action approval',
@@ -237,6 +246,9 @@ window.__ModuleLoader__.load({
 [data-composer-placeholder]:has(.dcp-ghost){position:relative;inset:auto;box-sizing:border-box;margin:-36px 8px 0 14px;min-height:36px;padding:4px 0 0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;text-overflow:clip;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3}
 [data-input-scroll]:hover [data-composer-placeholder]:has(.dcp-ghost),[data-composer-card]:focus-within [data-composer-placeholder]:has(.dcp-ghost){display:block;-webkit-line-clamp:unset;line-clamp:unset;overflow:visible}
 .dcp-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.dcp-settings{box-sizing:border-box;container-type:inline-size;display:flex;flex-direction:column;gap:18px;width:100%;min-width:0;padding:8px 0;color:var(--dsw-alias-label-primary)}
+.dcp-settings h2{margin:0;font-size:18px;line-height:28px;font-weight:500}
+.dcp-card{min-width:0;padding:0 16px;border:.5px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l2));border-radius:var(--dsw-radius-xl,16px);background:var(--dsw-alias-settings-card-fill,transparent)}
 .dcp-set-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0}
 .dcp-set-row + .dcp-set-row{border-top:0.5px solid var(--dsw-alias-border-l2)}
 .dcp-set-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
@@ -244,16 +256,15 @@ window.__ModuleLoader__.load({
 .dcp-set-desc{font-size:12px;font-weight:400;line-height:18px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary))}
 .dcp-set-error{display:flex;align-items:center;gap:8px;padding:0 0 14px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
 .dcp-retry{padding:2px 8px;border:1px solid currentColor;border-radius:var(--dsw-radius-sm,4px);background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
-.dcp-style-group{display:inline-flex;flex:none;align-items:center;gap:2px;padding:2px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2))}
+.dcp-style-group{box-sizing:border-box;display:inline-flex;max-width:100%;flex-wrap:wrap;flex:none;align-items:center;gap:2px;padding:2px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2))}
 .dcp-style-option{box-sizing:border-box;height:28px;padding:0 10px;border:0;border-radius:calc(var(--dsw-radius-md,8px) - 2px);background:transparent;color:var(--dsw-alias-label-secondary,var(--dsw-alias-label-primary));font:inherit;font-size:13px;line-height:20px;white-space:nowrap;cursor:pointer}
 .dcp-style-option:hover:not(:disabled){color:var(--dsw-alias-label-primary)}
 .dcp-style-option[aria-pressed='true']{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 0 0 0.5px var(--dsw-alias-border-l2)}
 .dcp-style-option:disabled{cursor:default;opacity:0.5}
 .dcp-style-option:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary)));outline-offset:1px}
-@media (max-width:520px){.dcp-set-row{flex-wrap:wrap;gap:12px}.dcp-style-group{align-self:flex-start}}
-.dcp-effort-group{flex-wrap:wrap}
+@container (max-width:600px){.dcp-set-row:has(.dcp-style-group){flex-direction:column;align-items:flex-start;gap:10px}.dcp-set-row{gap:12px}}
 .dcp-effort-group .dcp-style-option{padding:0 9px}
-.dcp-diag{margin-top:2px;padding:16px 0 4px;border-top:1px solid var(--dsw-alias-border-l2);display:flex;flex-direction:column;gap:10px}
+.dcp-diag{padding:16px;display:flex;flex-direction:column;gap:10px}
 .dcp-diag-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
 .dcp-regen{box-sizing:border-box;height:28px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,transparent);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;white-space:nowrap;cursor:pointer;flex:none}
 .dcp-regen:hover:not(:disabled){background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2))}
@@ -273,7 +284,7 @@ window.__ModuleLoader__.load({
 .dcp-diag-preview{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
 .dcp-diag-meta{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));overflow-wrap:anywhere}
 .dcp-diag-empty{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
-@media (max-width:520px){.dcp-diag-grid{grid-template-columns:1fr}.dcp-regen{align-self:flex-start}}
+@container (max-width:380px){.dcp-diag-grid{grid-template-columns:1fr}.dcp-regen{align-self:flex-start}}
 .dcp-switch{box-sizing:border-box;position:relative;flex:0 0 auto;width:36px;height:20px;padding:2px;border:0;border-radius:999px;corner-shape:round;background:var(--dsw-alias-border-l3,var(--dsw-alias-border-l2));cursor:pointer}
 .dcp-switch[aria-checked='true']{background:var(--dsw-alias-brand-primary)}
 .dcp-switch:disabled{cursor:default;opacity:0.5}
@@ -945,7 +956,8 @@ window.__ModuleLoader__.load({
         const phase = input?.phase ?? 'plain'
         const visible = (state.status === 'ready' || state.status === 'preview') && state.prediction !== null
           && !running && planActive !== true && draft === '' && attachments === 0 && phase === 'plain'
-        useEffect(() => {
+        // Attach the card before paint so Tab also works on the first visible frame.
+        useLayoutEffect(() => {
           if (!visible) return undefined
           const element = anchor.current
           if (element === null) return undefined
@@ -965,9 +977,19 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function SettingsIcon({ size = 16 }) {
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      },
+      h('path', { d: 'M13 5H5a3 3 0 0 0-3 3v9a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-5M6 10h5M6 15h11' }),
+      h('path', { d: 'M18 2q.4 4.6 4.5 5Q18.4 7.4 18 12q-.4-4.6-4.5-5Q17.6 6.6 18 2Z' }))
+    }
+
     function makeSettings(runtime) {
       const EFFORT_KEYS = new Set(['auto', 'dynamic', 'low', 'medium', 'high', 'xhigh', 'max', 'minimal', 'off', 'none', 'disabled'])
-      const SKIP_KEYS = new Set(['closed', 'consent', 'observation', 'personal-value', 'no-visible-reply', 'declined', 'empty-output', 'too-long', 'unusable-output'])
+      const LOCAL_KEYS = new Set(['consent', 'observation', 'personal-value', 'clarification', 'error', 'timeout'])
+      const SKIP_KEYS = new Set(['closed', 'length', 'no-visible-reply', 'declined', 'empty-output', 'too-long', 'unusable-output'])
       const formatElapsed = value => {
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
         if (value < 1000) return `${Math.round(value)} ms`
@@ -1001,7 +1023,7 @@ window.__ModuleLoader__.load({
         const styleDescriptionId = useId()
         const effortDescriptionId = useId()
         useEffect(() => { runtime.loadSettings() }, [])
-        // Diagnostics are only polled while General Settings is mounted, so an
+        // Diagnostics are only polled while this section is mounted, so an
         // idle app does no extra diagnostics traffic. 1.2s keeps a pending run
         // visibly transitioning to ready/failed without busy-looping.
         useEffect(() => {
@@ -1018,7 +1040,9 @@ window.__ModuleLoader__.load({
         const status = latest !== null && typeof latest.status === 'string' ? latest.status : null
         const statusLabel = status === null ? '' : t('diag.status.' + status)
         const skipDetail = latest !== null && status === 'skipped' ? skipReasonLabel(latest.skipped, t) : ''
-        const errorDetail = latest !== null && (status === 'error' || status === 'timeout')
+        const local = latest?.localReason
+        const localDetail = !local ? '' : LOCAL_KEYS.has(local) ? t('diag.local.' + local) : skipReasonLabel(local, t)
+        const errorDetail = latest !== null && (status === 'error' || status === 'timeout' || local)
           && typeof latest.error === 'string' && latest.error !== '' ? latest.error : null
         const tokens = latest !== null && latest.tokens !== null && typeof latest.tokens === 'object'
           && typeof latest.tokens.totalTokens === 'number' ? latest.tokens : null
@@ -1038,67 +1062,70 @@ window.__ModuleLoader__.load({
         const regenerateLabel = diagnostics.regenerating ? t('diag.regenerating')
           : pending ? t('diag.pending') : t('diag.regenerate')
         return h('div', { className: 'dcp-settings' },
-          h('div', { className: 'dcp-set-row' },
-            h('div', { className: 'dcp-set-text' },
-              h('div', { className: 'dcp-set-title' }, t('settings.title')),
-              h('div', { className: 'dcp-set-desc', id: descriptionId }, t('settings.description')),
+          h('h2', null, t('settings.group')),
+          h('div', { className: 'dcp-card' },
+            h('div', { className: 'dcp-set-row' },
+              h('div', { className: 'dcp-set-text' },
+                h('div', { className: 'dcp-set-title' }, t('settings.title')),
+                h('div', { className: 'dcp-set-desc', id: descriptionId }, t('settings.description')),
+              ),
+              h('button', {
+                type: 'button', role: 'switch', 'aria-checked': settings.enabled === true,
+                'aria-label': t('settings.title'), 'aria-describedby': descriptionId,
+                className: 'dcp-switch', disabled,
+                onClick: () => { void runtime.setEnabled(!settings.enabled) },
+              }, h('span', { className: 'dcp-switch-thumb' })),
             ),
-            h('button', {
-              type: 'button', role: 'switch', 'aria-checked': settings.enabled === true,
-              'aria-label': t('settings.title'), 'aria-describedby': descriptionId,
-              className: 'dcp-switch', disabled,
-              onClick: () => { void runtime.setEnabled(!settings.enabled) },
-            }, h('span', { className: 'dcp-switch-thumb' })),
-          ),
-          h('div', { className: 'dcp-set-row' },
-            h('div', { className: 'dcp-set-text' },
-              h('div', { className: 'dcp-set-title' }, t('settings.history')),
-              h('div', { className: 'dcp-set-desc', id: historyDescriptionId }, t('settings.history.hint')),
+            h('div', { className: 'dcp-set-row' },
+              h('div', { className: 'dcp-set-text' },
+                h('div', { className: 'dcp-set-title' }, t('settings.history')),
+                h('div', { className: 'dcp-set-desc', id: historyDescriptionId }, t('settings.history.hint')),
+              ),
+              h('button', {
+                type: 'button', role: 'switch', 'aria-checked': settings.predictHistory,
+                'aria-label': t('settings.history'), 'aria-describedby': historyDescriptionId,
+                className: 'dcp-switch', disabled: disabled || !settings.enabled,
+                onClick: () => { void runtime.saveSettings({ predictHistory: !settings.predictHistory }) },
+              }, h('span', { className: 'dcp-switch-thumb' })),
             ),
-            h('button', {
-              type: 'button', role: 'switch', 'aria-checked': settings.predictHistory,
-              'aria-label': t('settings.history'), 'aria-describedby': historyDescriptionId,
-              className: 'dcp-switch', disabled: disabled || !settings.enabled,
-              onClick: () => { void runtime.saveSettings({ predictHistory: !settings.predictHistory }) },
-            }, h('span', { className: 'dcp-switch-thumb' })),
-          ),
-          h('div', { className: 'dcp-set-row' },
-            h('div', { className: 'dcp-set-text' },
-              h('div', { className: 'dcp-set-title' }, t('settings.style.label')),
-              h('div', { className: 'dcp-set-desc', id: styleDescriptionId }, t('settings.style.description')),
+            h('div', { className: 'dcp-set-row' },
+              h('div', { className: 'dcp-set-text' },
+                h('div', { className: 'dcp-set-title' }, t('settings.style.label')),
+                h('div', { className: 'dcp-set-desc', id: styleDescriptionId }, t('settings.style.description')),
+              ),
+              h('div', {
+                className: 'dcp-style-group', role: 'group',
+                'aria-label': t('settings.style.label'), 'aria-describedby': styleDescriptionId,
+              }, STYLE_OPTIONS.map(id => h('button', {
+                key: id, type: 'button', className: 'dcp-style-option',
+                'aria-pressed': settings.style === id, 'aria-label': t('settings.style.' + id),
+                title: t('settings.style.' + id + '.hint'), disabled,
+                onClick: () => { void runtime.setStyle(id) },
+              }, t('settings.style.' + id)))),
             ),
-            h('div', {
-              className: 'dcp-style-group', role: 'group',
-              'aria-label': t('settings.style.label'), 'aria-describedby': styleDescriptionId,
-            }, STYLE_OPTIONS.map(id => h('button', {
-              key: id, type: 'button', className: 'dcp-style-option',
-              'aria-pressed': settings.style === id, 'aria-label': t('settings.style.' + id),
-              title: t('settings.style.' + id + '.hint'), disabled,
-              onClick: () => { void runtime.setStyle(id) },
-            }, t('settings.style.' + id)))),
-          ),
-          h('div', { className: 'dcp-set-row' },
-            h('div', { className: 'dcp-set-text' },
-              h('div', { className: 'dcp-set-title' }, t('settings.effort.label')),
-              h('div', { className: 'dcp-set-desc', id: effortDescriptionId }, t('settings.effort.description')),
+            h('div', { className: 'dcp-set-row' },
+              h('div', { className: 'dcp-set-text' },
+                h('div', { className: 'dcp-set-title' }, t('settings.effort.label')),
+                h('div', { className: 'dcp-set-desc', id: effortDescriptionId }, t('settings.effort.description')),
+              ),
+              h('div', {
+                className: 'dcp-style-group dcp-effort-group', role: 'group',
+                'aria-label': t('settings.effort.label'), 'aria-describedby': effortDescriptionId,
+              }, REASONING_EFFORT_OPTIONS.map(id => h('button', {
+                key: id, type: 'button', className: 'dcp-style-option',
+                'aria-pressed': settings.reasoningEffort === id, 'aria-label': t('settings.effort.' + id),
+                title: t('settings.effort.' + id + '.hint'), disabled,
+                onClick: () => { void runtime.setReasoningEffort(id) },
+              }, t('settings.effort.' + id)))),
             ),
-            h('div', {
-              className: 'dcp-style-group dcp-effort-group', role: 'group',
-              'aria-label': t('settings.effort.label'), 'aria-describedby': effortDescriptionId,
-            }, REASONING_EFFORT_OPTIONS.map(id => h('button', {
-              key: id, type: 'button', className: 'dcp-style-option',
-              'aria-pressed': settings.reasoningEffort === id, 'aria-label': t('settings.effort.' + id),
-              title: t('settings.effort.' + id + '.hint'), disabled,
-              onClick: () => { void runtime.setReasoningEffort(id) },
-            }, t('settings.effort.' + id)))),
+            settings.error
+              ? h('div', { className: 'dcp-set-error', role: 'alert' },
+                h('span', null, t('settings.error')),
+                h('button', { type: 'button', className: 'dcp-retry', onClick: retry }, t('settings.retry')),
+              )
+              : null,
           ),
-          settings.error
-            ? h('div', { className: 'dcp-set-error', role: 'alert' },
-              h('span', null, t('settings.error')),
-              h('button', { type: 'button', className: 'dcp-retry', onClick: retry }, t('settings.retry')),
-            )
-            : null,
-          h('div', { className: 'dcp-diag', 'data-status': diagnostics.error ? 'error' : statusTone(status) },
+          h('div', { className: 'dcp-card dcp-diag', 'data-status': diagnostics.error || errorDetail ? 'error' : statusTone(status) },
             h('div', { className: 'dcp-diag-head' },
               h('div', { className: 'dcp-set-text' },
                 h('div', { className: 'dcp-set-title' }, t('diag.title')),
@@ -1125,8 +1152,10 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'dcp-diag-label' }, t('diag.status.label')),
                       h('span', { className: 'dcp-diag-value' },
                         h('span', { className: 'dcp-diag-dot', 'aria-hidden': 'true' }),
-                        statusLabel,
+                        local && status === 'ready' ? t('diag.local') : statusLabel,
                       ),
+                      localDetail !== '' ? h('span', { className: 'dcp-diag-note' },
+                        status === 'ready' ? localDetail : t('diag.local') + ' · ' + localDetail) : null,
                       skipDetail !== '' ? h('span', { className: 'dcp-diag-note' }, skipDetail) : null,
                     ),
                     h('div', { className: 'dcp-diag-cell' },
@@ -1154,8 +1183,8 @@ window.__ModuleLoader__.load({
                     typeof latest.contextChars === 'number'
                       ? h('span', null, t('diag.context', { count: formatCount(latest.contextChars) }))
                       : null,
-                    h('span', null, t('diag.meta.effort', { effort: effortText })),
-                    latest.dynamicReason && latest.dynamicTarget
+                    local && !latest.provider ? null : h('span', null, t('diag.meta.effort', { effort: effortText })),
+                    latest.provider && latest.dynamicReason && latest.dynamicTarget
                       ? h('span', null, t('diag.dynamic.route', {
                         target: effortLabel(latest.dynamicTarget, t),
                         reason: t('diag.dynamic.' + latest.dynamicReason),
@@ -1220,10 +1249,13 @@ window.__ModuleLoader__.load({
           name: 'conversation.composer.dock', id: 'composer-predictions-keys', order: 20, locale: NS,
         }, Controller))
 
-        ctx.slots.inject('settings.general.group', () => ctx.slots.register({
-          name: 'settings.general.group', id: 'composer-predictions', order: 35, locale: NS,
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section', id: SECTION_ID, order: 100, locale: NS,
           label: () => t('settings.group'),
         }, Settings))
+        ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+          name: 'settings.section.icon', id: SECTION_ID,
+        }, SettingsIcon))
       },
     }
   },

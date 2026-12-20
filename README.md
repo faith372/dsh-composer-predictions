@@ -16,7 +16,7 @@ expands the full prediction as a multi-line preview; leaving or blurring
 collapses it back to the three-line summary. Expansion is preview-only and
 never changes the draft or accepts the prediction.
 
-## Prediction behavior in 0.11.0
+## Prediction behavior in 0.12.0
 
 The default **immediate** trigger starts prediction as soon as a top-level
 reply finishes, even when the composer is hidden or you have started typing.
@@ -35,7 +35,7 @@ Older conversations and preference refreshes use an 80 ms delay
 to avoid starting work during rapid navigation. The optional **smart** trigger
 uses the same idle check for live replies.
 
-Under **Settings → General → Composer predictions** you can
+Under **Settings → Composer predictions** you can
 
 - Choose **Natural** for a brief message in your recent voice, **Balanced** for
   likely follow-ups, or **Proactive** for a concrete unfinished task.
@@ -50,7 +50,7 @@ Under **Settings → General → Composer predictions** you can
 
 ### Dynamic reasoning
 
-Select **Dynamic** under General → Composer predictions → Prediction reasoning
+Select **Dynamic** under Settings → Composer predictions → Prediction reasoning
 effort. Auto keeps its existing lowest-supported policy. Dynamic evaluates the
 same bounded visible transcript locally on every prediction, including restored
 sessions and manual regeneration. There is no separate classification request.
@@ -60,13 +60,13 @@ sessions and manual regeneration. There is no separate classification request.
   proposed next step do not count as separate tasks. Conflicting instructions,
   multiple constraints across turns, ambiguous references, approval questions
   and multiple open tasks can still select Max.
-- Dynamic may abstain locally when the human has explicitly ended the task,
-  or a reply asks for personal observations, a private amount or authorization
-  that the conversation cannot supply. A local skip makes no provider call.
-  Diagnostics show the reason. Explicit Regenerate bypasses this early exit
-  and uses Max for these questions. The model may independently decline.
-- Heuristics recognize common Chinese and English wording. They can miss or
-  overestimate complexity. The model may still abstain on any turn.
+- When a reply asks for your authorization, budget, or observations, Dynamic
+  can suggest a clarifying question locally. For example, if opening a message
+  marks it as read, the suggestion can ask what the preview shows. These
+  suggestions use no extra model call. Regenerate can request a model-generated
+  question. The heuristics cover common Chinese and English wording.
+- A completed task can prompt a follow-up about the result. Explicit requests
+  to end the conversation still suppress automatic suggestions.
 - Diagnostics show the target, reason and actual model effort. If a route
   lacks the target, the usual supported-level mapping applies. Models without
   effort controls keep their defaults. Dynamic uses the target’s output budget
@@ -76,14 +76,20 @@ sessions and manual regeneration. There is no separate classification request.
 
 ### Request scope and cost
 
-Each prediction makes one extra model request on the conversation route or
+Each prediction makes at most one extra model request on the conversation route or
 the configured provider/model pair. If the conversation route is unavailable,
 the Host can use its default model. Smart mode waits for a browser request
 before building the transcript. Changing style or reasoning invalidates
 outstanding suggestions. Idle composers request replacements on demand.
-The Host runs at most two predictions concurrently. Explicit closing phrases
-such as “先这样吧” skip automatic generation locally. The model can abstain with
-`<<NO_PREDICTION>>`. A suggestion is never sent as a message automatically.
+The Host runs at most two predictions concurrently. A suggestion is never
+sent as a message automatically.
+
+When the model declines, returns unusable output, or is unavailable during
+an automatic prediction, the plugin can suggest a short local follow-up based
+on the visible exchange. The **Latest prediction** panel labels local suggestions
+and shows the reason, including any provider error. The plugin discards
+truncated model output. It never substitutes a fallback after a visible preview,
+cancellation, dismissal, or filtered finish.
 
 The serialized JSON contains direct human text, visible assistant text and
 optional unfinished goal metadata. It excludes system prompts, reasoning
@@ -118,8 +124,8 @@ hard limit, with shorter targets in each style.
 
 This folder is a DeepSeek Harness bundle (`dsh.bundle.patch` + `dsh.client`).
 Install it into your DSH profile as a bundle through the plugin manager (from
-the local folder or this repository), then enable **Composer predictions** in
-Settings → General. It requires DSH `^0.3.0-rc.4`.
+the local folder or this repository), then open the **Composer predictions**
+page in the Settings sidebar. It requires DSH `^0.3.0-rc.4`.
 
 ## Configuration
 

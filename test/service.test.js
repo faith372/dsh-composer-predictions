@@ -368,7 +368,7 @@ test('skips subagent or unfinished turns without calling the model', async t => 
   }
 })
 
-test('model skip, non-stop finish, and stream failure map to quiet states', async t => {
+test('a declined, truncated or failed model call falls back without exposing partial output', async t => {
   useHome(t)
   let reply = '<<NO_PREDICTION>>'
   let finish = { kind: 'stop' }
@@ -384,9 +384,10 @@ test('model skip, non-stop finish, and stream failure map to quiet states', asyn
   endTurn(ctx, skip, 1)
   await waitFor(() => ctx.calls.some(call => call.kind === 'stream'))
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.deepEqual(service.stateFor(skip.id), { enabled: true, status: 'idle', prediction: null })
-  assert.equal(service.diagnosticsFor().latest.status, 'skipped')
-  assert.equal(service.diagnosticsFor().latest.skipped, 'declined')
+  assert.equal(service.stateFor(skip.id).status, 'ready')
+  assert.doesNotMatch(service.stateFor(skip.id).prediction.text, /NO_PREDICTION/)
+  assert.equal(service.diagnosticsFor().latest.status, 'ready')
+  assert.equal(service.diagnosticsFor().latest.localReason, 'declined')
   assert.equal(service.diagnosticsFor().latest.tokens, null)
 
   reply = '这会被截断'
@@ -395,17 +396,17 @@ test('model skip, non-stop finish, and stream failure map to quiet states', asyn
   endTurn(ctx, cut, 1)
   await waitFor(() => ctx.calls.filter(call => call.kind === 'stream').length === 2)
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.deepEqual(service.stateFor(cut.id), { enabled: true, status: 'idle', prediction: null })
-  assert.equal(service.diagnosticsFor().latest.status, 'skipped')
-  assert.equal(service.diagnosticsFor().latest.skipped, 'finish:length')
+  assert.equal(service.stateFor(cut.id).status,'ready')
+  assert.doesNotMatch(service.stateFor(cut.id).prediction.text, /这会被截断/)
+  assert.equal(service.diagnosticsFor().latest.localReason, 'length')
 
   finish = { kind: 'error', failure: { message: 'upstream unavailable' } }
   const broken = makeSession({ id: 'broken' })
   endTurn(ctx, broken, 1)
-  await waitFor(() => service.stateFor('broken').status === 'error')
-  assert.deepEqual(service.stateFor('broken'), { enabled: true, status: 'error', prediction: null })
+  await waitFor(() => service.stateFor('broken').status === 'ready')
+  assert.doesNotMatch(service.stateFor('broken').prediction.text, /这会被截断|upstream/)
   assert.ok(ctx.logs.warn.some(args => String(args.join(' ')).includes('upstream unavailable')))
-  assert.equal(service.diagnosticsFor().latest.status, 'error')
+  assert.equal(service.diagnosticsFor().latest.localReason, 'error')
   assert.match(service.diagnosticsFor().latest.error, /upstream unavailable/)
   assert.equal(service.diagnosticsFor().latest.stage, 'stream')
 })
@@ -823,7 +824,8 @@ test('dynamic honors unsupported levels, explicit token caps and model abstentio
     const service = startService(t, ctx, { reasoningEffort: 'dynamic', maxOutputTokens: 800 })
     await service.generate(makeSession({ messages: [human('请分析'), assistant('What happened on your device?')] }), 1)
     const d = service.diagnosticsFor().latest
-    assert.equal(d.skipped, 'declined')
+    assert.equal(d.localReason, 'declined')
+    assert.equal(d.status, 'ready')
     assert.equal(d.dynamicTarget, 'max')
     assert.equal(d.resolvedReasoningEffort, efforts.length ? 'high' : null)
     assert.equal(ctx.calls[0].config.maxTokens, 800)
@@ -845,7 +847,7 @@ test('dynamic routes stored goals and respects immediate local skips', async t =
   assert.equal(ctx.calls.filter(c => c.kind === 'prepare').length, 1)
 })
 
-test('dynamic abstains locally for user-only answers, with explicit regeneration still available', async t => {
+test('dynamic offers local questions for missing facts and consent, with explicit regeneration still available', async t => {
   useHome(t)
   const ctx = makeCtx({ efforts: ['low','max'] })
   const service = startService(t, ctx, {reasoningEffort:'dynamic'})
@@ -860,11 +862,20 @@ test('dynamic abstains locally for user-only answers, with explicit regeneration
     const session = makeSession({messages:[human(request),assistant(reply)]})
     endTurn(ctx, session, ctx.calls.length + 1)
     const latest = service.diagnosticsFor().latest
-    assert.equal(latest.skipped, reason)
     assert.equal(latest.tokens, null)
     assert.equal(latest.canRegenerate, true)
-    assert.equal(service.stateFor(session.id).prediction, null)
-    assert.equal((await service.ensurePrediction(session.id)).action, 'handled')
+    if (reason === 'closed') {
+      assert.equal(latest.skipped, reason)
+      assert.equal(service.stateFor(session.id).prediction, null)
+      assert.equal((await service.ensurePrediction(session.id)).action, 'handled')
+    } else {
+      assert.equal(latest.localReason, reason)
+      assert.equal(latest.provider, null)
+      assert.equal(latest.status, 'ready')
+      assert.match(service.stateFor(session.id).prediction.text, /[?？]$/u)
+      assert.doesNotMatch(latest.preview, /同意|授权|\d/u)
+      assert.equal((await service.ensurePrediction(session.id)).action, 'existing')
+    }
     const count = ctx.calls.length
     service.loadHistoricalTurn = async () => ({ session,turn:latest.turn })
     assert.equal((await service.regenerate(session.id)).action, 'started')
@@ -875,12 +886,16 @@ test('dynamic abstains locally for user-only answers, with explicit regeneration
   assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, pairs.length)
 })
 
-test('fixed efforts bypass the dynamic abstention logic', async t => {
+test('fixed efforts still use the model and reject invented answers', async t => {
   useHome(t)
   const ctx = makeCtx()
   const service = startService(t, ctx, { reasoningEffort: 'low' })
   await service.generate(makeSession({messages:[human('检查程序'),assistant('你在屏幕上看到什么？')]}), 1)
   assert.equal(service.diagnosticsFor().latest.status, 'ready')
+  assert.equal(service.diagnosticsFor().latest.localReason, 'clarification')
+  assert.equal(ctx.calls.length, 2)
+  assert.match(ctx.calls[1].options.system, /Do not answer on the user/)
+  assert.match(service.stateFor('session-1').prediction.text, /怎么查看/)
 })
 
 test('preview disappears on a rejection, error, dismissal or turn change', async t => {
@@ -927,4 +942,82 @@ test('a provider timeout removes the preview and cannot produce an editable sugg
   assert.equal(service.diagnosticsFor().latest.status,'timeout')
   assert.equal(service.stateFor(session.id,true).prediction,null)
   assert.equal(service.accept(session.id,draft.prediction.id).ok,false)
+})
+
+test('an older unread message can get a useful question offline and stay dismissed', async t => {
+  useHome(t)
+  const events = makeStoredEvents()
+  events.find(e => e.type === 'user/message').data = human('帮我看一下未读通知。')
+  events.find(e => e.type === 'assistant/message').data.message = assistant(
+    '收到一封登录提醒。需要我打开吗？\n打开后它会被标记为已读。\n需要你先同意。')
+  const ctx = makeCtx({observeSession: observationFor(events)})
+  const service = startService(t, ctx, {reasoningEffort:'dynamic'})
+  for (const id of ['dismiss','accept']) {
+    assert.equal((await service.ensurePrediction(id)).action, 'started')
+    const state = service.stateFor(id)
+    assert.equal(state.status, 'ready')
+    assert.match(state.prediction.text, /先别点开.*登录.*[？]$/u)
+    assert.equal(service.diagnosticsFor().latest.localReason, 'consent')
+    assert.equal(service[id](id, state.prediction.id).ok,true)
+    assert.equal((await service.ensurePrediction(id)).action, 'handled')
+    assert.equal(service.stateFor(id).prediction,null)
+  }
+  assert.equal(ctx.calls.length,0)
+})
+
+test('model or local fallback across styles uses one request and respects cancellation', async t => {
+  useHome(t)
+  for (const style of ['natural','balanced','proactive']) {
+    for (const [reply, reason] of [['', 'empty-output'],['a'.repeat(501), 'too-long'],['<<NO_PREDICTION>>', 'declined']]) {
+      const ctx = makeCtx({stream:()=>defaultStream({},reply)})
+      const service = startService(t,ctx,{style})
+      await service.generate(makeSession({messages:[human('Check the result'),assistant('The tests are done.')] }),1)
+      const d=service.diagnosticsFor().latest
+      assert.equal(d.localReason,reason)
+      assert.match(d.preview,/untested\?$/)
+      assert.equal(ctx.calls.length,2)
+      assert.equal(service.activeCalls,0)
+    }
+  }
+  for (const kind of ['aborted','content-filter']) {
+    const ctx = makeCtx({stream:()=> (async function*(){
+      yield {type:'finish',reason:{kind}}
+    })()})
+    const service = startService(t,ctx)
+    await service.generate(makeSession(),1)
+    assert.equal(service.stateFor('session-1').prediction,null)
+  }
+})
+
+test('local fallback preserves model errors and does not retry or override a manual error', async t => {
+  useHome(t)
+  const ctx = makeCtx({prepareError:new Error('model no longer available')})
+  const service = startService(t,ctx)
+  const session = makeSession()
+  await service.generate(session,1)
+  const d=service.diagnosticsFor().latest
+  assert.equal(d.stage,'prepare')
+  assert.equal(d.localReason,'error')
+  assert.match(d.error,/no longer available/)
+  assert.equal(service.activeCalls,0)
+  assert.equal(service.dismiss(session.id).ok,true)
+  assert.equal((await service.ensurePrediction(session.id)).action,'handled')
+  await service.generate(session,1,true)
+  assert.equal(service.stateFor(session.id).status,'error')
+  assert.equal(service.stateFor(session.id).prediction,null)
+})
+
+test('an action disguised as a question is replaced on regeneration, but a read-only question survives', async t => {
+  useHome(t)
+  let reply = '可以打开这封邮件看看吗？'
+  const ctx = makeCtx({stream:()=>defaultStream({},reply)})
+  const service = startService(t,ctx,{reasoningEffort:'dynamic'})
+  const messages = [human('检查未读邮件'), assistant('要我打开吗？这会将邮件标为已读。')]
+  await service.generate(makeSession({id:'open',messages}), 1, true)
+  assert.equal(service.diagnosticsFor().latest.localReason,'clarification')
+  assert.match(service.stateFor('open').prediction.text,/保持未读/)
+  reply = '只看预览能判断发件人吗？'
+  await service.generate(makeSession({id:'check',messages}), 1, true)
+  assert.equal(service.diagnosticsFor().latest.localReason,null)
+  assert.equal(service.stateFor('check').prediction.text,reply)
 })

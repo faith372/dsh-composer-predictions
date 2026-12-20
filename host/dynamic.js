@@ -1,6 +1,6 @@
 /**
  * Local effort selection over the same bounded, visible JSON that will be
- * sent to the model. No drafts, user profile, extra request or prompt change.
+ * sent to the model. No drafts, user profile or extra request.
  * Patterns are hints for allocating reasoning, never permission to act.
  */
 const QUESTION = /[?？]|请(?:提供|告诉|确认|选择|决定)|能否|是否|\b(?:please (?:share|provide|confirm)|let me know)\b/iu
@@ -19,6 +19,11 @@ const STOP = /(?:不(?:用|需要|要)再?(?:给我)?(?:提供|给出)?(?:后续
 const OBSERVATION = /(?:你|您|现场|设备|屏幕).{0,45}(?:看到|显示|出现|弹出|测得|测到|报了).{0,18}(?:什么|多少|哪|几|如何)|(?:什么|哪条|哪个).{0,18}(?:错误|报错|提示).{0,18}(?:看到|显示|出现)|\bwhat (?:error |message |value )?(?:do|did|can) you (?:see|get|measure)\b/iu
 const AMOUNT = /(?:你|您|预算|上限|最多|愿意|能付|能接受).{0,32}(?:多少(?:元|钱|美元)|预算是多少|多少钱)|\b(?:what(?:'s| is) your budget|how much (?:can|would|will) you)\b/iu
 const CONSENT = /(?:你|您).{0,10}(?:授权|批准|同意|确认执行)|(?:请|需要).{0,10}(?:授权|批准)|\b(?:do you authori[sz]e|which .{0,24}do you approve)\b/iu
+// Read receipts change state too. Prompts about them often put the
+// consequence and the request for permission in separate sentences.
+const READ_RECEIPT = /(?:标(?:记)?(?:成|为)?(?:已读|已讀)|保持未读|变成已读|mark.{0,28}as read|read receipt)/iu
+const PERMISSION = /(?:需要|等|请).{0,12}(?:同意|授权|允许|确认)|(?:要我|需要我|能否|可以).{0,30}(?:打开|点开|查阅|读取)|\b(?:may i|should i|do you want me to|permission|consent)\b/iu
+const BUDGET_GIVEN = /(?:预算|上限|最多|能接受|愿意(?:花|付)|\bbudget\b|\bup to\b)\s*(?:是|为|约|大概|在|is|of|:|：)?\s*[¥￥$€£]?\s*\d|[¥￥$€£]\s*\d|(?:\d|[一二三四五六七八九十百千万])\s*(?:[万千百]?元|块钱|美元|人民币|dollars?\b|usd\b)/iu
 const RESTRICTED = /只读|禁止|别动|不要(?:直接)?(?:改|修改|写|删|发|传|推|部署)|先别(?:删|发|改|写)|\b(?:read.only|no (?:deployment|publishing|changes|upload)|do not (?:deploy|push|publish|delete|change))\b/iu
 
 // Count distinct clauses reporting unfinished work. A suggested next step
@@ -33,31 +38,28 @@ function multipleOpenItems(reply) {
     && (reply.match(/^[ \t]*(?:[-*•]|\d+[.)、])\s+/gmu) ?? []).length >= 2
 }
 
-// Automatic abstention is separate from the target used by Regenerate.
-// Limit it to explicit opt-outs and questions that require the user's own
-// facts or consent. Never suppress a correction or a clear prior instruction.
-function localSkip(last, tail, question, recent) {
-  if (STOP.test(last.slice(-240))) return 'closed'
+// Mark questions that cannot be answered on the user's behalf. Dynamic can
+// supply a local question immediately. Regenerate can still ask the model.
+function clarification(last, tail, question, recent) {
+  if (READ_RECEIPT.test(tail) && PERMISSION.test(tail)) return 'consent'
   if (!question || FIRM_CHOICE.test(last) || RESTRICTED.test(last)) return null
   const evidence = recent.map(m => m.text.slice(-1200)).join('\n')
   if (CONSENT.test(question) && APPROVAL.test(tail)) return 'consent'
   if (OBSERVATION.test(question) && !/(?:报错|错误码|显示|看到了|error|i see)[：: ]?\s*[A-Za-z0-9\u4e00-\u9fff]/iu.test(evidence)) return 'observation'
-  if (AMOUNT.test(question) && !/\d|[一二三四五六七八九十百千万]+元/u.test(evidence)) return 'personal-value'
+  if (AMOUNT.test(question) && !BUDGET_GIVEN.test(evidence)) return 'personal-value'
   return null
 }
 
 export function chooseDynamicEffort(input) {
-  const { messages, goal } = JSON.parse(input)
+  const { messages, goal } = typeof input === 'string' ? JSON.parse(input) : input
   const recent = messages.filter(m => m.role === 'user').slice(-3)
   const last = recent.at(-1)?.text.trim() ?? ''
   const reply = messages.at(-1)?.text ?? ''
   const tail = reply.slice(-800)
   const question = tail.split(/[。！!\n]|[.]\s+/u).findLast(part => QUESTION.test(part)) ?? ''
-  const skip = localSkip(last, tail, question, recent)
-  if (skip) {
-    const reason = skip === 'consent' ? 'approval' : skip === 'closed' ? 'context' : 'personal'
-    return { target: 'max', reason, skip }
-  }
+  if (STOP.test(last.slice(-240))) return { target: 'max', reason: 'context', skip: 'closed' }
+  const clarify = clarification(last, tail, question, recent)
+  if (clarify) return { target: 'max', reason: clarify === 'consent' ? 'approval' : 'personal', clarify }
   if (goal?.phase === 'blocked' || goal?.phase === 'paused') return { target: 'max', reason: 'goal' }
   const needsApproval = question && (APPROVAL.test(question) || CONSENT.test(question))
   const personal = question && PERSONAL.test(question)

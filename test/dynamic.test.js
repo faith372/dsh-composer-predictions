@@ -28,9 +28,9 @@ test('retain effort for actual choices, user corrections and dependencies', () =
 })
 
 test('do not locally discard supplied information, denials or qualified goodbyes', () => {
-  assert.equal(route('预算 800 元','用途？','办公','你的预算是多少元？').skip, undefined)
-  assert.equal(route('错误码 0x2','你在屏幕上看到什么？').skip, undefined)
-  assert.equal(route('禁止删除','请授权永久删除？').skip, undefined)
+  assert.equal(route('预算 800 元','用途？','办公','你的预算是多少元？').clarify, undefined)
+  assert.equal(route('错误码 0x2','你在屏幕上看到什么？').clarify, undefined)
+  assert.equal(route('禁止删除','请授权永久删除？').clarify, undefined)
   assert.equal(route('先到这里，后面请你接着检查。','好的').skip, undefined)
   assert.equal(route('Show me the docs','I can explain what the button does. Continue?').skip, undefined)
 })
@@ -39,4 +39,12 @@ test('retain standing multi-step rules without treating every old restriction as
   assert.equal(route('以后收到材料都要登记并归档。','明白','这份也收到了。','要登记吗？').target, 'max')
   assert.equal(route('Always review and document every change.', 'Understood.', 'Fix the padding.', 'I found the problem.').target, 'max')
   assert.equal(route('上次不要改标题。','处理好了。','现在换一张照片。','需要换背景吗？').target, 'low')
+})
+
+test('unrelated counts do not establish a budget and read receipts can span paragraphs', () => {
+  assert.equal(route('帮我比较 2 个方案','你的预算是多少元？').clarify,'personal-value')
+  assert.equal(route('预算 2000','你的预算是多少元？').clarify,undefined)
+  assert.equal(route('Compare 2 phones','What is your budget?').clarify,'personal-value')
+  assert.equal(route('My budget is $180','What is your budget?').clarify,undefined)
+  assert.equal(route('Check my inbox', 'Should I open the message? It will be marked as read.').clarify,'consent')
 })

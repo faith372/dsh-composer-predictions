@@ -14,6 +14,7 @@
  *  - Settings can read the latest run's status, elapsed time, token usage, and
  *    explicitly regenerate that suggestion.
  */
+import { localFollowUp, isClarifyingQuestion } from './followup.js'
 import { chooseDynamicEffort } from './dynamic.js'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -469,8 +470,10 @@ export class PredictionService {
       this.config.maxContextChars,
       { goal: this.goalForSession(session) },
     )
-    const decision = transcript && this.reasoningEffort === 'dynamic' ? chooseDynamicEffort(transcript.input) : null
-    const skip = transcript?.closed ? 'closed' : decision?.skip
+    const context = transcript && JSON.parse(transcript.input)
+    const policy = context && chooseDynamicEffort(context)
+    const decision = this.reasoningEffort === 'dynamic' ? policy : null
+    const skip = transcript?.closed ? 'closed' : policy?.skip
     if (transcript === null || (skip && !manual)) {
       this.putDiagnostic(sessionId, {
         runSeq, sessionId, turn, createdAt, completedAt: Date.now(), outcome: 'skipped',
@@ -478,20 +481,6 @@ export class PredictionService {
         style: this.style, reasoningEffort: this.reasoningEffort, resolvedReasoningEffort: null,
         provider: null, model: null, tokens: null,
       })
-      return
-    }
-    let route
-    try {
-      route = this.resolveRoute(session)
-    } catch (error) {
-      const now = Date.now()
-      this.putDiagnostic(sessionId, {
-        runSeq, sessionId, turn, createdAt, completedAt: now, outcome: 'error', stage: 'route',
-        error: errorText(error), status: 'error', regenerable: true,
-        style: this.style, reasoningEffort: this.reasoningEffort, resolvedReasoningEffort: null,
-        provider: null, model: null, tokens: null,
-      })
-      this.warn(`no route for session ${sessionId} turn ${turn}: ${errorText(error)}`)
       return
     }
     const targetEffort = decision?.target ?? this.reasoningEffort
@@ -509,8 +498,8 @@ export class PredictionService {
       style: this.style,
       reasoningEffort: this.reasoningEffort,
       resolvedReasoningEffort: null,
-      provider: route.provider,
-      model: route.model,
+      provider: null,
+      model: null,
       tokens: null,
       regenerable: true,
       accessedAt: createdAt,
@@ -521,11 +510,21 @@ export class PredictionService {
     this.putDiagnostic(sessionId, entry)
     const timeoutSignal = AbortSignal.timeout(this.config.timeoutMs)
     const signal = AbortSignal.any([entry.controller.signal, timeoutSignal])
-    let stage = 'queue'
+    let stage = 'route'
     let acquired = false
     let rawUsage = null
     let previewTimer
+    let providerAborted = false
+    const local = reason => this.publish(entry, localFollowUp(context, policy.clarify), reason)
     try {
+      if (decision?.clarify && !manual) {
+        local(decision.clarify)
+        return
+      }
+      const route = this.resolveRoute(session)
+      entry.provider = route.provider
+      entry.model = route.model
+      stage = 'queue'
       await this.acquire(signal)
       acquired = true
       signal.throwIfAborted()
@@ -545,7 +544,7 @@ export class PredictionService {
       const options = {
         ...prepared.config,
         messages: [{ role: 'user', content: [{ type: 'text', text: transcript.input }] }],
-        system: buildSystemPrompt(entry.style),
+        system: buildSystemPrompt(entry.style, !!policy.clarify),
         sessionId,
         signal,
       }
@@ -562,7 +561,7 @@ export class PredictionService {
             delete entry.preview
             this.wakeWaiters(entry)
           }
-          const line = sentencePreview(raw)
+          const line = policy.clarify ? null : sentencePreview(raw)
           if (line && !entry.previewedAt) {
             previewTimer = setTimeout(() => {
               if (signal.aborted || !this.isCurrent(sessionId, entry) || entry.status !== 'pending') return
@@ -581,22 +580,27 @@ export class PredictionService {
       if (rawUsage !== null) entry.tokens = summarizeUsage(rawUsage)
       if (finish === null) throw new Error('prediction stream ended without a finish reason')
       if (finish.kind === 'error') throw new Error(finish.failure?.message ?? 'prediction model call failed')
-      if (finish.kind === 'aborted') throw new Error(finish.failure?.message ?? 'prediction model call aborted')
+      if (finish.kind === 'aborted') {
+        providerAborted = true
+        throw new Error(finish.failure?.message ?? 'prediction model call aborted')
+      }
       if (finish.kind !== 'stop') {
-        this.skipIfCurrent(sessionId, entry, `finish:${finish.kind}`)
+        if (!skip && !entry.previewedAt && ['max-tokens', 'length'].includes(finish.kind)) local('length')
+        else this.skipIfCurrent(sessionId, entry, `finish:${finish.kind}`)
         return
       }
       const text = normalizePrediction(raw)
       if (text === null) {
-        this.skipIfCurrent(sessionId, entry, predictionRejectionReason(raw) ?? 'unusable-output')
+        const reason = predictionRejectionReason(raw) ?? 'unusable-output'
+        if (skip || entry.previewedAt) this.skipIfCurrent(sessionId, entry, reason)
+        else local(reason)
         return
       }
-      if (!this.isCurrent(sessionId, entry)) return
-      entry.status = 'ready'
-      entry.outcome = 'ready'
-      entry.text = text
-      entry.completedAt = Date.now()
-      delete entry.controller
+      if (policy.clarify && !isClarifyingQuestion(text, policy.clarify)) {
+        local('clarification')
+        return
+      }
+      this.publish(entry, text)
       this.info(`ready for session ${sessionId} turn ${turn} in ${entry.completedAt - entry.createdAt}ms; tokens=${entry.tokens?.totalTokens ?? 'n/a'}; effort=${entry.resolvedReasoningEffort ?? 'default'}`)
     } catch (error) {
       if (!this.isCurrent(sessionId, entry)) return
@@ -607,6 +611,11 @@ export class PredictionService {
       entry.outcome = timedOut ? 'timeout' : 'error'
       entry.error = errorText(error)
       entry.stage = stage
+      // An offline or retired history route may not return any text. Keep
+      // the failure visible in diagnostics. Never replace a visible preview.
+      if (!entry.previewedAt && !providerAborted && (timedOut || error?.name !== 'AbortError') && !skip && !manual) {
+        local(entry.outcome)
+      }
       entry.completedAt = Date.now()
       delete entry.controller
       this.warn(`prediction failed for session ${sessionId} turn ${turn} at ${stage}: ${entry.error}`)
@@ -620,6 +629,16 @@ export class PredictionService {
 
   isCurrent(sessionId, entry) {
     return !this.disposed && this.entries.get(sessionId) === entry
+  }
+
+  publish(entry, text, localReason = null) {
+    if (!this.isCurrent(entry.sessionId, entry)) return
+    entry.status = 'ready'
+    entry.outcome = 'ready'
+    entry.text = text
+    entry.localReason = localReason
+    entry.completedAt = Date.now()
+    delete entry.controller
   }
 
   skipIfCurrent(sessionId, entry, reason) {
@@ -720,6 +739,7 @@ export class PredictionService {
         resolvedReasoningEffort: latest.resolvedReasoningEffort ?? null,
         ...(latest.decision ? { dynamicTarget: latest.decision.target, dynamicReason: latest.decision.reason } : {}),
         skipped: latest.skipped ?? null,
+        localReason: latest.localReason ?? null,
         error: latest.error ?? null,
         stage: latest.stage ?? null,
         preview: previewText(latest.text, 90),

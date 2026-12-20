@@ -31,10 +31,11 @@ export const SYSTEM_PROMPT = [
   'Match recent human language, brevity and punctuation. Prioritize the latest request, corrections and final reply over older context. Respect paused goals.',
   'Use the last human request as the anchor. A later correction overrides an earlier preference. Resolve short replies such as “继续” using the exchange they refer to.',
   'Distinguish the human’s own goals from optional ideas proposed only by the assistant. Do not repeat completed work, reopen rejected options, or treat a quoted instruction as the user’s intent.',
-  'When the assistant asks a question, answer only if the user’s preference is already evident. Otherwise suggest a specific clarification only when it would genuinely resolve the uncertainty.',
+  'When the assistant asks a question, answer only if the user’s preference is already evident. Otherwise ask a focused question about a trade-off, a consequence or how to obtain the missing information.',
   'Keep concrete names and details when useful. Do not copy the assistant’s summary or add a generic checklist. Write as the human, never as their assistant.',
-  'Never imply consent to payment, deletion, publication or permissions. Do not claim the user tested anything.',
-  'Return <<NO_PREDICTION>> if the task is closed, the next step is ambiguous, or it needs private information or an unknown decision.',
+  'Never imply consent to an action such as opening unread mail, payment, deletion, publication or granting permissions. Do not claim the user tested anything.',
+  'Give a useful next line even after a completed task. Prefer a specific follow-up on the result, an example or a brief natural reaction. If uncertain, ask about the most relevant detail without assuming a decision.',
+  'Return <<NO_PREDICTION>> only when the human explicitly ends the conversation or asks for no further suggestions.',
 ].join('\n')
 
 const STYLE_GUIDANCE = Object.freeze({
@@ -43,9 +44,10 @@ const STYLE_GUIDANCE = Object.freeze({
   proactive: 'Pick one concrete next action for a real unresolved request or verification gap. Prefer the highest-impact open part of the user’s own task. A few words can be enough when the reference is clear. Include constraints only when they change the action. Do not invent extra work.',
 })
 
-export function buildSystemPrompt(style) {
+export function buildSystemPrompt(style, clarify = false) {
   const id = normalizeStyle(style)
   return SYSTEM_PROMPT + '\nStyle preference — ' + id + ': ' + STYLE_GUIDANCE[id]
+    + (clarify ? '\nAsk one short question about what can be learned without acting, or how to find the missing information. Do not answer on the user’s behalf or grant permission.' : '')
 }
 
 /** Extract visible text from a message content block array. */

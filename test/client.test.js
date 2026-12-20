@@ -9,13 +9,13 @@ const flush = () => new Promise(resolve => setImmediate(resolve))
 // Exercise the shipped browser entry point through its DSH slots. Synchronous
 // hooks stand in for the initial render and one state refresh per controller.
 async function mount({ empty = false, hidden = false, preview = false, finalText, accept = () => ({ ok: true }) } = {}) {
-  const slots = {}, drafts = [], requests = [], keys = [], effects = [], timers = new Set()
+  const registrations = {}, slots = {}, drafts = [], requests = [], keys = [], effects = [], timers = new Set()
   const cards = {}, editors = {}
   let plugin, current
   const document = { hidden, addEventListener() {}, removeEventListener() {},
     querySelectorAll: () => [], createElement: () => ({ setAttribute() {} }), head: { appendChild() {} } }
   const react = {
-    useRef: current => ({ current }), useCallback: f => f, useEffect: f => effects.push(f),
+    useRef: current => ({ current }), useCallback: f => f, useEffect: f => effects.push(f), useLayoutEffect: f => effects.push(f),
     useSyncExternalStore: (_, read) => read(),
     createElement(_, props) {
       if (props?.ref) props.ref.current = { closest: () => cards[current] }
@@ -42,7 +42,7 @@ async function mount({ empty = false, hidden = false, preview = false, finalText
     },
   })
   plugin.apply({ effect: f => f(), locale: { register() {}, bind: () => key => key },
-    slots: { inject: (_, f) => f(), register({ name }, component) { slots[name] = component; return () => {} } } })
+    slots: { inject: (_, f) => f(), register(meta, component) { const {name} = meta; registrations[name] = meta; slots[name] = component; return () => {} } } })
   for (const id of ['A', 'B']) {
     current = id
     editors[id] = { getAttribute: () => 'true', closest: () => cards[id], textContent: '' }
@@ -70,7 +70,7 @@ async function mount({ empty = false, hidden = false, preview = false, finalText
     }
     return blocked
   }
-  return { key, requests, drafts, editors, cards, timers }
+  return { key, requests, drafts, editors, cards, timers, registrations, slots }
 }
 
 test('Tab and Escape are scoped to the focused composer with a rendered ghost', async () => {
@@ -128,4 +128,15 @@ test('Tab rechecks a preview and never accepts an unseen revision', async () => 
   const cancelled = await mount({preview:true})
   assert.equal(cancelled.key('Escape'), true)
   assert.deepEqual(cancelled.requests.at(-1), ['dismiss', 'B'])
+})
+
+test('settings have a dedicated section with a matching navigation icon and no General row', async () => {
+  const { registrations, slots } = await mount()
+  const section = registrations['settings.section']
+  assert.equal(section.id,'composer-predictions')
+  assert.equal(section.label(),'settings.group')
+  assert.equal(registrations['settings.section.icon'].id,section.id)
+  assert.equal(typeof slots['settings.section'],'function')
+  assert.equal(typeof slots['settings.section.icon'],'function')
+  assert.equal(slots['settings.general.group'],undefined)
 })

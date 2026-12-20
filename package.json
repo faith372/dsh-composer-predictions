@@ -1,0 +1,54 @@
+{
+  "name": "dsh-composer-predictions",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Composer predictions for DeepSeek Harness: suggests your next message in gray inside the empty composer after an assistant reply. Press Tab to accept it as an editable draft, Esc to dismiss; it never sends automatically.",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "composer",
+    "prediction"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/faith372/dsh-composer-predictions.git"
+  },
+  "homepage": "https://github.com/faith372/dsh-composer-predictions#readme",
+  "bugs": {
+    "url": "https://github.com/faith372/dsh-composer-predictions/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "host",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "test"
+  ],
+  "engines": { "dsh": "^0.3.0-rc.4" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-settings-general"
+      ]
+    }
+  }
+}

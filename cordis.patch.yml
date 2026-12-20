@@ -1,0 +1,6 @@
+# Composer predictions bundle: inserts the Host half and its browser half.
+- insert:
+    - id: composer-predictions
+      name: dsh-composer-predictions
+      config:
+        enabled: true

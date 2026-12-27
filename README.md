@@ -16,7 +16,7 @@ expands the full prediction as a multi-line preview; leaving or blurring
 collapses it back to the three-line summary. Expansion is preview-only and
 never changes the draft or accepts the prediction.
 
-## Prediction behavior in 0.12.0
+## Prediction behavior in 0.14.0
 
 The default **immediate** trigger starts prediction as soon as a top-level
 reply finishes, even when the composer is hidden or you have started typing.
@@ -24,16 +24,21 @@ Only an idle, empty composer displays the result. No unsent draft is sent to
 the prediction model. A browser waiting on a pending prediction holds one
 state request open for up to 1.5 seconds. Completion or cancellation wakes it
 immediately. All reasoning modes can display a provisional single sentence
-after 12 ms without additional text when the line ends with punctuation
-and already passes normalization. The gray text appears without a fade.
+after 4 ms without additional text when the line ends with punctuation and
+passes normalization. A Chinese question ending in a common sentence particle
+without punctuation can appear after a 40 ms pause. The gray text appears
+without a fade.
 A later delta, cancellation or failure may retract the preview. Tab waits
 for a successful stop and matching final text. If the text changed, press
 Tab again after reviewing the updated suggestion. Screen readers announce
 only the final suggestion. Diagnostics still report the full generation time.
 
-Older conversations and preference refreshes use an 80 ms delay
+Older conversations and preference refreshes use a 24 ms delay
 to avoid starting work during rapid navigation. The optional **smart** trigger
-uses the same idle check for live replies.
+uses the same idle check for live replies. If the Host is still busy, has
+no settled history yet or cannot be reached, the visible idle composer
+can check again after 200 ms and then 1.38 s. These checks stop when the
+composer is no longer eligible. They do not retry model failures.
 
 Under **Settings → Composer predictions** you can
 
@@ -42,19 +47,39 @@ Under **Settings → Composer predictions** you can
 - Turn off automatic prediction in older conversations. When this is off, only
   conversations with a completed turn observed by this Host are eligible for
   automatic prediction. Explicit regeneration remains available.
-- Choose Auto, Dynamic, Low, Medium, High or Max reasoning. Auto selects the lowest
+- Select **Prediction model** to use the conversation model or pin a separate
+  model and provider for predictions. The chat model stays unchanged.
+- Choose Auto, Dynamic 2.0, Low, Medium, High or Max. Auto selects the lowest
   recognized rank. An unknown vocabulary falls back to provider order.
 - Review the latest run across sessions, its model, elapsed time, serialized
   context length and reported token usage. Regenerate targets that run’s
   session. Character counts exclude the system prompt and are not token counts.
 
+### Prediction model
+
+The picker uses the Host's registered text models. Each option includes the
+provider id to distinguish models with the same name. Selecting one sends the
+visible prediction context to that provider for both live and historical
+predictions, including manual regeneration. The plugin stores only the model
+and provider ids. DSH manages credentials. A failed pinned route may produce
+a local suggestion and a diagnostic. It never silently switches providers.
+
+A bundle with both a provider and a model sets the initial selection.
+An explicit **Follow conversation** overrides that default. Switching models
+cancels pending work and clears old suggestions. The next eligible composer
+uses the selected route and its supported reasoning levels.
+
 ### Dynamic reasoning
 
-Select **Dynamic** under Settings → Composer predictions → Prediction reasoning
-effort. Auto keeps its existing lowest-supported policy. Dynamic evaluates the
-same bounded visible transcript locally on every prediction, including restored
-sessions and manual regeneration. There is no separate classification request.
+**Dynamic 2.0** uses the existing visible transcript, system prompt and local
+fallback policy. Old saved values of `dynamic` map to `adaptive`. Fixed
+levels and Auto keep their existing behavior. Selection requires no extra
+model call.
 
+- Dynamic 2.0 selects Low for simple continuations, Medium for ordinary
+  choices and long replies, High for revisions and multiple open tasks,
+  and Max for difficult conflicts, blocked goals and sensitive approvals.
+  If the model lacks the selected effort, diagnostics show the actual level.
 - Direct follow-ups, a single unfinished item, settled choices and clear
   instructions usually target Low. Repeated gap words in one clause and a
   proposed next step do not count as separate tasks. Conflicting instructions,
@@ -74,11 +99,27 @@ sessions and manual regeneration. There is no separate classification request.
 - Only the mode is saved. Each turn is classified afresh. Changing the mode
   never changes the conversation model or sends an unsaved draft.
 
+### Usage
+
+The timing table reports the sample count, median, mean and 90th percentile
+for successful model results within the last 300 automatic predictions in
+this Host process. All three clocks start at prediction generation.
+
+- First display measures when the composer first shows gray text, including
+  any wait for it to be idle and visible. Unseen results have no display time.
+- First text measures the first visible text delta received from the model.
+- Final text measures when the completed suggestion passes validation.
+
+Timings exclude local suggestions, reused results and manual regenerations.
+The statistics store contains no message bodies and does not compare sent
+messages with suggestions. Resetting it leaves the latest diagnostic available.
+Restarting the Host clears both.
+
 ### Request scope and cost
 
 Each prediction makes at most one extra model request on the conversation route or
-the configured provider/model pair. If the conversation route is unavailable,
-the Host can use its default model. Smart mode waits for a browser request
+the pinned provider/model pair. With **Follow conversation**, a session
+missing model information may use the Host's default model. Smart mode waits for a browser request
 before building the transcript. Changing style or reasoning invalidates
 outstanding suggestions. Idle composers request replacements on demand.
 The Host runs at most two predictions concurrently. A suggestion is never
@@ -108,14 +149,18 @@ hard limit, with shorter targets in each style.
 - Active suggestions use a 20-entry LRU cache, swept every minute after 30
   minutes of inactivity. The Host keeps lightweight handled markers for up to
   256 sessions and diagnostics for up to 60. These are in memory only. After
-  eviction or restart an older conversation may be evaluated again.
+  session disposal, reopening within five minutes of generation can reuse
+  an unconsumed model result with a new id. The Host checks the session,
+  turn, bounded transcript with goal, route, style and effort. A miss can
+  regenerate on demand. Accepting or dismissing a suggestion still suppresses
+  automatic requests for that turn while its handled marker is retained.
 - The browser uses the composer placeholder and dock slots. Tab is accepted
   only for the focused editor with a rendered suggestion. The Host verifies
   the prediction ID and the client rechecks focus and draft state before
   inserting text. No global keyboard shortcuts are added.
-- State, settings and diagnostics are served under
+- State, settings, model choices and diagnostics are served under
   `/api/dsh-composer-predictions`. The browser posts to `ensure`, `accept`,
-  `dismiss`, `regenerate` and `settings`. Model errors stay in diagnostics.
+  `dismiss`, `regenerate`, `settings`, `feedback` and `statistics/reset`. Model errors stay in diagnostics.
 - Preferences are stored in `<DSH home>/composer-predictions/settings.json`.
   Existing style and reasoning preferences are preserved. Legacy `concise`
   values fall back to Balanced.
@@ -125,11 +170,12 @@ hard limit, with shorter targets in each style.
 This folder is a DeepSeek Harness bundle (`dsh.bundle.patch` + `dsh.client`).
 Install it into your DSH profile as a bundle through the plugin manager (from
 the local folder or this repository), then open the **Composer predictions**
-page in the Settings sidebar. It requires DSH `^0.3.0-rc.4`.
+page in the Settings sidebar. Supported DSH versions match
+`^0.3.0-rc.4 || ^0.4.0-rc.1`. Restart DSH after updating a previously skipped bundle.
 
 ## Configuration
 
-The row accepts ordinary configuration in `cordis.patch.yml` (defaults shown):
+The following example shows the default bundle configuration in `cordis.patch.yml`.
 
 ```yaml
 - id: composer-predictions
@@ -143,7 +189,7 @@ The row accepts ordinary configuration in `cordis.patch.yml` (defaults shown):
     provider: ''              # empty = use the Session's own provider
     model: ''                 # empty = use the Session's own model
     style: balanced           # initial default: natural | balanced | proactive
-    reasoningEffort: auto     # initial default: auto | dynamic | low | medium | high | max
+    reasoningEffort: auto     # initial default: auto | adaptive | low | medium | high | max
 ```
 
 Omitting `maxOutputTokens` allows 1024 tokens for Auto/Low/Medium,
@@ -153,7 +199,7 @@ the initial switch, history, style and reasoning values.
 
 ## Tests
 
-The package has no build step. With a Node.js 22+ runtime:
+Use Node.js 22 or newer to run the tests directly.
 
 ```sh
 npm test

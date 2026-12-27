@@ -50,7 +50,7 @@ function clarification(last, tail, question, recent) {
   return null
 }
 
-export function chooseDynamicEffort(input) {
+export function chooseAdaptiveEffort(input) {
   const { messages, goal } = typeof input === 'string' ? JSON.parse(input) : input
   const recent = messages.filter(m => m.role === 'user').slice(-3)
   const last = recent.at(-1)?.text.trim() ?? ''
@@ -64,23 +64,37 @@ export function chooseDynamicEffort(input) {
   const needsApproval = question && (APPROVAL.test(question) || CONSENT.test(question))
   const personal = question && PERSONAL.test(question)
   const multiple = multipleOpenItems(reply)
-  const revised = recent.length > 1 && REVISION.test(last.slice(-1200))
-  const constraints = recent.filter(m => LIMIT.test(m.text)).length
-  const standing = recent.slice(0, -1).some(m => STANDING.test(m.text)
-    && (LIMIT.test(m.text) || /并|再|还要|同时|以及|先.+?后|\b(?:and|then|before|after)\b/iu.test(m.text.slice(-1200))))
-  const dependent = recent.length > 1 && /按(?:上次|之前|前面|原来)|前提|沿用|在此基础上|as before|previous (?:instructions|constraints)/iu.test(last)
   const oneGap = !multiple && OPEN.test(tail)
   const choice = question && ALTERNATIVES.test(question)
 
-  if (personal && !needsApproval) return { target: 'max', reason: 'personal' }
   if (needsApproval && !(oneGap && RESTRICTED.test(last))) return { target: 'max', reason: 'approval' }
-  if (multiple || (choice && !FIRM_CHOICE.test(last))) return { target: 'max', reason: 'choices' }
-  if (last.length > 1200 || (reply.length > 4000 && (question || LIMIT.test(last)))) {
-    return { target: 'max', reason: 'long' }
+
+  // Evaluate the four tiers once over the same bounded context as the model.
+  const ask = last.slice(-1600)
+  const ending = reply.slice(-1000)
+  const limits = recent.filter(m => LIMIT.test(m.text)).length
+  const correction = REVISION.test(ask)
+  const carry = recent.slice(0,-1).some(m => STANDING.test(m.text))
+  const conflict = (limits >= 2 && (correction || multiple || REFERENCE.test(ask))) ||
+    (carry && (correction || multiple)) || (multiple && APPROVAL.test(ending))
+  if (conflict) return { target: 'max', reason: 'context' }
+
+  const personalQuestion = personal && !needsApproval
+  const alternatives = choice && !FIRM_CHOICE.test(last)
+  const long = last.length > 1200 || (reply.length > 4000 && (question || LIMIT.test(last)))
+  const dependent = recent.length > 1 && !personalQuestion && !multiple && !alternatives && !long &&
+    (/按(?:上次|之前|前面|原来)|前提|沿用|在此基础上|as before|previous (?:instructions|constraints)/iu.test(last)
+      || (REFERENCE.test(last) && !oneGap))
+  if (carry || correction || limits >= 2 || dependent) return { target: 'high', reason: 'context' }
+  if (multiple) return { target: 'high', reason: 'choices' }
+  if (personalQuestion) {
+    const target = AMOUNT.test(ending) || OBSERVATION.test(ending) ? 'high' : 'medium'
+    return { target, reason: 'personal' }
   }
-  if (standing || dependent || constraints >= 2 || (revised && !FIRM_CHOICE.test(last))
-    || (recent.length > 1 && REFERENCE.test(last) && !oneGap)) {
-    return { target: 'max', reason: 'context' }
+  if (alternatives) return { target: 'medium', reason: 'choices' }
+  if (long || reply.length > 3200 || ask.length > 700) return { target: 'medium', reason: 'long' }
+  if (recent.length > 1 && /(?:同上|刚才的|上一个|第二个|那几项|继续之前|earlier|previous one)/iu.test(ask)) {
+    return { target: 'medium', reason: 'context' }
   }
   return { target: 'low', reason: 'direct' }
 }

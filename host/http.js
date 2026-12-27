@@ -70,6 +70,15 @@ export function registerRoutes(ctx, service) {
     if (!res.destroyed) sendJson(res, 200, state)
   })
 
+  add('/models', async (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false })
+    try {
+      sendJson(res, 200, await service.modelCatalog())
+    } catch {
+      sendJson(res, 503, { ok: false, error: 'model list unavailable' })
+    }
+  })
+
   add('/settings', async (req, res) => {
     if (req.method === 'GET' || req.method === 'HEAD') {
       sendJson(res, 200, service.preferences())
@@ -82,6 +91,7 @@ export function registerRoutes(ctx, service) {
     try {
       const body = await readJson(req)
       const patch = {}
+      if (Object.hasOwn(body, 'predictionRoute')) patch.predictionRoute = body.predictionRoute
       if (Object.hasOwn(body, 'enabled')) {
         if (typeof body.enabled !== 'boolean') throw Object.assign(new Error('enabled must be a boolean'), { status: 400 })
         patch.enabled = body.enabled
@@ -95,7 +105,7 @@ export function registerRoutes(ctx, service) {
         patch.style = body.style
       }
       if (Object.hasOwn(body, 'reasoningEffort')) {
-        if (!REASONING_EFFORT_IDS.includes(body.reasoningEffort)) {
+        if (body.reasoningEffort !== 'dynamic' && !REASONING_EFFORT_IDS.includes(body.reasoningEffort)) {
           throw Object.assign(new Error('reasoningEffort must be one of: ' + REASONING_EFFORT_IDS.join(', ')), { status: 400 })
         }
         patch.reasoningEffort = body.reasoningEffort
@@ -114,6 +124,26 @@ export function registerRoutes(ctx, service) {
       return
     }
     sendJson(res, 200, service.diagnosticsFor())
+  })
+
+  add('/feedback', async (req, res) => {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false })
+    try {
+      const body = await readJson(req)
+      if (body.action !== 'shown' || typeof body.predictionId !== 'string'
+        || typeof body.sessionId !== 'string') return sendJson(res, 400, { ok: false })
+      sendJson(res, 200, { ok: true, recorded: service.feedback(body) })
+    } catch (error) { failure(res, error) }
+  })
+
+  add('/statistics/reset', async (req, res) => {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false })
+    try {
+      const body = await readJson(req)
+      if (body.reset !== true) return sendJson(res, 400, { ok: false })
+      service.stats.clear()
+      sendJson(res, 200, { ok: true })
+    } catch (error) { failure(res, error) }
   })
 
   add('/ensure', async (req, res) => {
@@ -148,7 +178,10 @@ export function registerRoutes(ctx, service) {
         }
         sessionId = body.sessionId
       }
-      sendJson(res, 200, await service.regenerate(sessionId))
+      if (body.predictionId !== undefined && (!sessionId || typeof body.predictionId !== 'string' || !body.predictionId)) {
+        return sendJson(res, 400, { ok: false, error: 'sessionId and predictionId are required for targeted regeneration' })
+      }
+      sendJson(res, 200, await service.regenerate(sessionId, body.predictionId))
     } catch (error) {
       failure(res, error)
     }

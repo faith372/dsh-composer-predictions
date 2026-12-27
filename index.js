@@ -1,7 +1,7 @@
 /**
  * Composer predictions — Host half.
  *
- * Watches completed top-level turns and asks the thread's own model route for
+ * Watches completed top-level turns and asks the selected prediction model for
  * one plausible next human message. The suggestion lives only in Host memory
  * until the browser accepts or dismisses it. Browser UI lives in client.js.
  */

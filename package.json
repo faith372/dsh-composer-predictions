@@ -1,8 +1,8 @@
 {
   "name": "dsh-composer-predictions",
-  "version": "0.12.0",
+  "version": "0.14.0",
   "private": true,
-  "description": "Immediate next-message suggestions for DeepSeek Harness, with dynamic reasoning effort, three prediction styles, an optional history trigger and usage diagnostics. Tab inserts an editable draft. Esc dismisses it.",
+  "description": "Next-message predictions for DeepSeek Harness with a separate model picker, four-tier dynamic reasoning and local timing statistics. Tab inserts a draft and Esc dismisses it.",
   "license": "MIT",
   "keywords": [
     "dsh",
@@ -26,6 +26,7 @@
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -39,7 +40,7 @@
     "README.md",
     "test"
   ],
-  "engines": { "dsh": "^0.3.0-rc.4" },
+  "engines": { "dsh": "^0.3.0-rc.4 || ^0.4.0-rc.1" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

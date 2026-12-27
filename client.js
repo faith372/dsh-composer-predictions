@@ -28,23 +28,38 @@ window.__ModuleLoader__.load({
     const IDLE_SESSION = Object.freeze({ loaded: false, enabled: true, status: 'idle', prediction: null, error: null })
     const STYLE_OPTIONS = Object.freeze(['natural', 'balanced', 'proactive'])
     const normalizeStyle = value => STYLE_OPTIONS.includes(value) ? value : 'balanced'
-    const REASONING_EFFORT_OPTIONS = Object.freeze(['auto', 'dynamic', 'low', 'medium', 'high', 'max'])
-    const normalizeEffort = value => REASONING_EFFORT_OPTIONS.includes(value) ? value : 'auto'
-    const SETTINGS_INITIAL = Object.freeze({ loaded: false, enabled: true, predictHistory: true, style: 'balanced', reasoningEffort: 'auto', saving: false, error: false })
-    const DIAGNOSTICS_INITIAL = Object.freeze({ loaded: false, latest: null, error: false, regenerating: false, actionError: false })
+    const REASONING_EFFORT_OPTIONS = Object.freeze(['auto', 'adaptive', 'low', 'medium', 'high', 'max'])
+    const normalizeEffort = value => value === 'dynamic' ? 'adaptive' : REASONING_EFFORT_OPTIONS.includes(value) ? value : 'auto'
+    const SETTINGS_INITIAL = Object.freeze({ predictionRoute: null, loaded: false, enabled: true, predictHistory: true, style: 'balanced', reasoningEffort: 'auto', saving: false, error: false })
+    const DIAGNOSTICS_INITIAL = Object.freeze({ stats: null, loaded: false, latest: null, error: false, regenerating: false, actionError: false })
     const DICT = {
       zh: {
         'settings.group': '输入框预测',
+        'settings.effort.adaptive': '动态 2.0',
+        'settings.effort.adaptive.hint': '直接跟进用低档，普通选择用中档，多项任务或纠正用高档，授权或复杂冲突保留最高档',
+        'effort.adaptive': '动态 2.0',
+        'usage.title': '使用统计', 'usage.reset': '清空统计', 'usage.confirm': '确认清空',
+        'usage.stage': '耗时', 'usage.median': '中位数', 'usage.average': '平均', 'usage.p90': 'P90', 'usage.count': '样本',
+        'usage.draw': '灰字出现', 'usage.first': '模型首字', 'usage.ready': '预测定稿',
+        'usage.draw.hint': '从预测开始到灰字首次可见，含等待输入框空闲的时间',
+        'usage.first.hint': '从预测开始到模型返回首段正文',
+        'usage.ready.hint': '从预测开始到模型输出通过检查，可以填入',
+        'usage.p90.hint': '90% 的样本耗时不超过这个值',
+        'usage.hint': '本次运行最近 300 次自动预测，仅统计成功的模型结果',
+        'usage.nodata': '暂无模型耗时数据',
         'settings.title': '启用输入框预测',
-        'settings.description': '助手回复后，在空输入框中显示下一句建议。按 Tab 填入草稿，按 Esc 忽略。不会自动发送。模型预测会消耗额外额度。',
+        'model.label': '预测模型', 'model.follow': '跟随当前对话',
+        'model.hint': '可见上下文会发送给所选服务商，聊天模型保持不变',
+        'model.missing': '未在列表中', 'model.loading': '正在读取模型…',
+        'model.partial': '部分模型未能加载', 'model.empty': '未找到可选模型',
+        'model.failed': '切换失败，已保留原设置。',
+        'settings.description': 'Tab 填入，Esc 忽略。预测会消耗额外额度。',
         'settings.style.label': '预测风格',
-        'settings.style.description': '自然贴近你的语气，均衡侧重追问，主动侧重未完成的具体任务。',
         'settings.style.balanced': '均衡',
         'settings.style.proactive': '主动',
         'settings.style.balanced.hint': '顺应对话自然给出确认、追问或下一步',
         'settings.style.proactive.hint': '优先给出具体的下一步动作，而不是只确认“试了/好的”',
         'settings.effort.label': '预测推理档位',
-        'settings.effort.description': '动态根据上下文选档，需要你授权或提供个人信息时优先给出本地追问。自动使用最低可用档。',
         'settings.effort.auto': '自动',
         'settings.effort.low': '低',
         'settings.effort.medium': '中',
@@ -58,7 +73,6 @@ window.__ModuleLoader__.load({
         'settings.error': '设置读取或保存失败。',
         'settings.retry': '重试',
         'diag.title': '最近一次预测',
-        'diag.description': '显示最近一次预测。诊断仅在内存中保留，最多涉及 60 个会话。',
         'diag.regenerate': '重新生成',
         'diag.regenerating': '重新生成中…',
         'diag.pending': '生成中…',
@@ -110,8 +124,8 @@ window.__ModuleLoader__.load({
         'settings.style.natural': '自然',
         'settings.style.natural.hint': '模仿近期用语，给出简短回应或追问',
         'settings.history': '打开旧对话时预测',
-        'settings.history.hint': '打开旧对话并停留约 80 毫秒后，若输入框为空则开始预测。关闭后仍可手动重新生成。',
         'diag.context': '上下文 {count} 字符',
+        'diag.cached': '已复用',
         'diag.local': '本地建议',
         'diag.local.consent': '需本人授权，未调用模型',
         'diag.local.observation': '需提供观察结果，未调用模型',
@@ -120,9 +134,6 @@ window.__ModuleLoader__.load({
         'diag.local.error': '模型不可用',
         'diag.local.timeout': '模型超时',
         'diag.skip.closed': '用户已明确结束对话，未调用模型',
-        'settings.effort.dynamic': '动态',
-        'settings.effort.dynamic.hint': '简单跟进用低档，复杂约束用最高档，需要本人确认时给出追问',
-        'effort.dynamic': '动态',
         'diag.dynamic.direct': '直接跟进',
         'diag.dynamic.approval': '涉及操作授权',
         'diag.dynamic.personal': '需要用户提供信息',
@@ -135,16 +146,31 @@ window.__ModuleLoader__.load({
       },
       en: {
         'settings.group': 'Composer predictions',
+        'settings.effort.adaptive': 'Dynamic 2.0',
+        'settings.effort.adaptive.hint': 'Low for direct replies, Medium for simple choices, High for revisions, Max for conflicts or approvals',
+        'effort.adaptive': 'Dynamic 2.0',
+        'usage.title': 'Usage', 'usage.reset': 'Clear stats', 'usage.confirm': 'Confirm reset',
+        'usage.stage': 'Latency', 'usage.median': 'Median', 'usage.average': 'Mean', 'usage.p90': 'P90', 'usage.count': 'Samples',
+        'usage.draw': 'First display', 'usage.first': 'First text', 'usage.ready': 'Final text',
+        'usage.draw.hint': 'Time to visible text, including time waiting for an idle composer',
+        'usage.first.hint': 'Time to the first text from the model',
+        'usage.ready.hint': 'Time to a validated suggestion ready to insert',
+        'usage.p90.hint': '90% of the samples took this long or less',
+        'usage.hint': 'Successful model results in the last 300 automatic predictions this run',
+        'usage.nodata': 'No model timings yet',
         'settings.title': 'Enable composer predictions',
-        'settings.description': 'Suggestions appear in the empty composer after a reply. Tab inserts a draft and Esc dismisses it. Nothing is sent automatically. Model predictions use extra capacity.',
+        'model.label': 'Prediction model', 'model.follow': 'Follow conversation',
+        'model.hint': 'Sends visible context to this provider. The chat model stays unchanged.',
+        'model.missing': 'Not listed', 'model.loading': 'Loading models…',
+        'model.partial': 'Some models could not be loaded', 'model.empty': 'No models listed',
+        'model.failed': 'Could not switch models. Previous setting kept.',
+        'settings.description': 'Tab inserts, Esc dismisses. Predictions use extra model credits.',
         'settings.style.label': 'Prediction style',
-        'settings.style.description': 'Natural mirrors your phrasing. Balanced favors relevant follow-ups. Proactive focuses on unfinished work.',
         'settings.style.balanced': 'Balanced',
         'settings.style.proactive': 'Proactive',
         'settings.style.balanced.hint': 'A natural confirmation, follow-up question, or next step in tune with the exchange',
         'settings.style.proactive.hint': 'Lead with a concrete next action instead of a bare acknowledgement',
         'settings.effort.label': 'Prediction reasoning effort',
-        'settings.effort.description': 'Dynamic chooses an effort per turn and suggests a local question for missing personal details or consent. Auto uses the lowest available effort.',
         'settings.effort.auto': 'Auto',
         'settings.effort.low': 'Low',
         'settings.effort.medium': 'Medium',
@@ -158,7 +184,6 @@ window.__ModuleLoader__.load({
         'settings.error': 'Could not load or save this setting.',
         'settings.retry': 'Try again',
         'diag.title': 'Latest prediction',
-        'diag.description': 'Shows the latest prediction. Diagnostics stay in memory for up to 60 sessions.',
         'diag.regenerate': 'Regenerate',
         'diag.regenerating': 'Regenerating…',
         'diag.pending': 'Generating…',
@@ -210,8 +235,8 @@ window.__ModuleLoader__.load({
         'settings.style.natural': 'Natural',
         'settings.style.natural.hint': 'Match recent phrasing with a short reply or question',
         'settings.history': 'Predict in older conversations',
-        'settings.history.hint': 'Request a prediction after about 80 ms in an empty composer. Manual regeneration remains available.',
         'diag.context': 'Context {count} chars',
+        'diag.cached': 'Reused',
         'diag.local': 'Local suggestion',
         'diag.local.consent': 'Needs your consent. No model call.',
         'diag.local.observation': 'Needs your observation. No model call.',
@@ -220,9 +245,6 @@ window.__ModuleLoader__.load({
         'diag.local.error': 'Model unavailable',
         'diag.local.timeout': 'Model timed out',
         'diag.skip.closed': 'User ended the conversation. No model call.',
-        'settings.effort.dynamic': 'Dynamic',
-        'settings.effort.dynamic.hint': 'Low for direct follow-ups, Max for complex context. Suggests questions when your input is needed.',
-        'effort.dynamic': 'Dynamic',
         'diag.dynamic.direct': 'Direct follow-up',
         'diag.dynamic.approval': 'Action approval',
         'diag.dynamic.personal': 'User input needed',
@@ -236,14 +258,28 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
-.dcp-ghost{font:inherit;letter-spacing:normal;color:inherit}
+.dcp-ghost{font:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;white-space:pre-wrap}
+.dcp-model{box-sizing:border-box;min-width:0;max-width:72%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2));border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,8px);font:inherit;font-size:13px;height:32px;padding:0 9px;cursor:pointer}
+.dcp-model option{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1)}
+.dcp-model:disabled{opacity:.6;cursor:default}
+@container (max-width:480px){.dcp-set-row:has(.dcp-model){flex-direction:column;align-items:stretch;gap:8px}.dcp-model{max-width:100%}}
+.dcp-times{overflow-x:auto}
+.dcp-usage{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums;line-height:1.5;color:var(--dsw-alias-label-primary)}
+.dcp-usage th,.dcp-usage td{text-align:right;padding:10px 6px;white-space:nowrap;font-weight:400}
+.dcp-usage th:first-child{text-align:left}
+.dcp-usage thead th{color:var(--dsw-alias-label-secondary);font-size:13px;padding-top:2px}
+.dcp-usage tbody tr{border-top:1px solid var(--dsw-alias-border-l2)}
+.dcp-usage tbody tr:first-child>*{font-weight:600}
+.dcp-usage tbody tr:last-child>*{padding-bottom:2px}
+@container (max-width:410px){.dcp-usage{font-size:13px}.dcp-usage th,.dcp-usage td{padding:8px 3px}}
+
 /* The host placeholder is single-line, absolute, and pointer-transparent for
    the default hint. While our ghost is inside it, turn it into a flow box
    layered over the empty editor with the same top pad and line rhythm: its
    height then grows the composer (up to the host's 14-line scroll cap).
    At rest show a 3-line wrapped summary; hovering the input scrollport or
    focusing anywhere in the composer expands the complete prediction. */
-[data-composer-placeholder]:has(.dcp-ghost){position:relative;inset:auto;box-sizing:border-box;margin:-36px 8px 0 14px;min-height:36px;padding:4px 0 0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;text-overflow:clip;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3}
+[data-composer-placeholder]:has(.dcp-ghost){pointer-events:none;user-select:none;position:relative;inset:auto;box-sizing:border-box;margin:-36px 8px 0 14px;min-height:36px;padding:4px 0 0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;text-overflow:clip;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3}
 [data-input-scroll]:hover [data-composer-placeholder]:has(.dcp-ghost),[data-composer-card]:focus-within [data-composer-placeholder]:has(.dcp-ghost){display:block;-webkit-line-clamp:unset;line-clamp:unset;overflow:visible}
 .dcp-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .dcp-settings{box-sizing:border-box;container-type:inline-size;display:flex;flex-direction:column;gap:18px;width:100%;min-width:0;padding:8px 0;color:var(--dsw-alias-label-primary)}
@@ -304,7 +340,7 @@ window.__ModuleLoader__.load({
       constructor() {
         this.states = new Map()
         this.listeners = new Set()
-        this.settings = SETTINGS_INITIAL
+        this.settings = { ...SETTINGS_INITIAL }
         this.diagnostics = DIAGNOSTICS_INITIAL
         this.watchers = new Map()
         this.running = new Map()
@@ -313,6 +349,14 @@ window.__ModuleLoader__.load({
         this.suppressed = new Map()
         this.ensuring = new Set()
         this.ensureWarned = new Set()
+        this.composing = new WeakSet()
+        this.imeStart = e => this.composing.add(e.target)
+        this.imeEnd = e => this.composing.delete(e.target)
+        if (typeof document !== 'undefined') {
+          document.addEventListener('compositionstart', this.imeStart, true)
+          document.addEventListener('compositionend', this.imeEnd, true)
+        }
+        this.reported = new Set()
         this.ghostKey = ''
         this.onGhostsChanged = null
         this.disposed = false
@@ -343,6 +387,7 @@ window.__ModuleLoader__.load({
       setSettings(patch) {
         const next = Object.freeze({ ...this.settings, ...patch })
         if (next.loaded === this.settings.loaded && next.enabled === this.settings.enabled
+          && next.predictionRoute === this.settings.predictionRoute
           && next.predictHistory === this.settings.predictHistory
           && next.style === this.settings.style && next.reasoningEffort === this.settings.reasoningEffort
           && next.saving === this.settings.saving
@@ -355,7 +400,7 @@ window.__ModuleLoader__.load({
 
       setDiagnostics(patch) {
         const next = Object.freeze({ ...this.diagnostics, ...patch })
-        if (next.loaded === this.diagnostics.loaded && next.latest === this.diagnostics.latest
+        if (next.loaded === this.diagnostics.loaded && next.latest === this.diagnostics.latest && next.stats === this.diagnostics.stats
           && next.error === this.diagnostics.error && next.regenerating === this.diagnostics.regenerating
           && next.actionError === this.diagnostics.actionError) return
         this.diagnostics = next
@@ -375,7 +420,10 @@ window.__ModuleLoader__.load({
         }
         const next = Object.freeze({ ...prev, ...patch, prediction })
         const keys = ['loaded', 'enabled', 'status', 'prediction', 'error']
-        if (keys.every(key => next[key] === prev[key])) return
+        if (keys.every(key => next[key] === prev[key])) {
+          if (next.prediction) this.refreshGhostRegistration()
+          return
+        }
         this.states.set(sessionId, next)
         this.notify()
         this.refreshGhostRegistration()
@@ -414,9 +462,9 @@ window.__ModuleLoader__.load({
         }
         const key = sessions.join('\n')
         if (key === this.ghostKey) return
-        this.ghostKey = key
         try {
           if (typeof this.onGhostsChanged === 'function') this.onGhostsChanged(key !== '')
+          this.ghostKey = key
         } catch (error) {
           console.error('[composer-predictions] placeholder registration failed', error)
         }
@@ -472,7 +520,9 @@ window.__ModuleLoader__.load({
           turn: data.prediction.turn ?? null,
           createdAt: data.prediction.createdAt ?? null,
         }) : null
-        const status = !enabled ? 'disabled' : ready ? data.status : (typeof data.status === 'string' ? data.status : 'idle')
+        // A suppressed or malformed suggestion must not block future idle checks.
+        const status = !enabled ? 'disabled' : ready ? data.status
+          : ['pending', 'error', 'disabled'].includes(data.status) ? data.status : 'idle'
         this.patchSession(sessionId, { loaded: true, enabled, status, prediction, error: null })
         if (!this.settings.saving && !this.settings.loaded) {
           // Reflect the feature's live enabled state without claiming the full
@@ -499,7 +549,9 @@ window.__ModuleLoader__.load({
         const timer = setTimeout(() => controller.abort(), 6000)
         try {
           const status = this.getSession(sessionId).status
-          const wait = status === 'preview' ? '&wait=1' : status === 'pending' ? '&preview=1&wait=1' : '&preview=1'
+          const preview = status !== 'preview'
+          const pending = status === 'pending' || status === 'preview'
+          const wait = (preview ? '&preview=1' : '') + (pending ? '&wait=1' : '')
           const data = await this.request('/state?sessionId=' + encodeURIComponent(sessionId) + wait, { signal: controller.signal })
           if (!this.disposed && !watcher.stopped && !controller.signal.aborted && watcher.abort === controller) this.applyServerState(sessionId, data)
         } catch (error) {
@@ -535,7 +587,9 @@ window.__ModuleLoader__.load({
               watcher.timer = setTimeout(() => { watcher.timer = null; void run() }, 3000)
               return
             }
+            const started = Date.now()
             await this.refresh(sessionId, watcher)
+            watcher.lastPollMs = Date.now() - started
           } finally {
             watcher.running = false
           }
@@ -545,7 +599,12 @@ window.__ModuleLoader__.load({
           // turn ending (setRunning nudges) or to a user action.
           let delay = 4000
           const idleRuns = watcher.idleRuns ?? 0
-          if (state.status === 'pending') { delay = state.error ? 1000 : 50; watcher.idleRuns = 0 }
+          if (state.status === 'pending') {
+            // Reconnect a completed long poll immediately. Back off if a busy
+            // host repeatedly answers pending without holding the connection.
+            delay = state.error ? 1000 : watcher.wasPending && watcher.lastPollMs < 100 ? 100 : 0
+            watcher.idleRuns = 0
+          }
           else if (state.status === 'preview') { delay = 0; watcher.idleRuns = 0 }
           else if (state.status === 'ready') { delay = 2500; watcher.idleRuns = 0 }
           else if (state.status === 'disabled') { delay = 8000; watcher.idleRuns = 0 }
@@ -555,6 +614,7 @@ window.__ModuleLoader__.load({
             watcher.idleRuns = idleRuns + 1
             delay = Math.min(30000, 4000 * Math.min(6, watcher.idleRuns))
           }
+          watcher.wasPending = state.status === 'pending'
           if (this.running.get(sessionId) === true) delay = Math.min(delay, 2500)
           if (watcher.nudged) { watcher.nudged = false; delay = 0 }
           watcher.timer = setTimeout(() => { watcher.timer = null; void run() }, delay)
@@ -596,22 +656,27 @@ window.__ModuleLoader__.load({
        */
       async ensurePrediction(sessionId) {
         if (this.disposed || typeof sessionId !== 'string' || sessionId === '') return
-        if (this.ensuring.has(sessionId) || document.hidden || this.running.has(sessionId) || this.planActive.has(sessionId)) return
+        if (document.hidden || this.running.has(sessionId) || this.planActive.has(sessionId)) return
         const state = this.getSession(sessionId)
-        if (state.loaded !== true || state.enabled === false || state.status !== 'idle') return
+        if (!state.loaded || state.enabled === false || state.status !== 'idle' || state.error) return
+        if (this.ensuring.has(sessionId)) return 'loading'
         this.ensuring.add(sessionId)
         try {
           const data = await this.request('/ensure', {
-            method: 'POST',
+            method: 'POST', signal: AbortSignal.timeout(6000),
             body: JSON.stringify({ sessionId }),
           })
-          if (!this.disposed && data?.ok === true && ['started', 'existing', 'loading'].includes(data.action)) this.nudge(sessionId)
-          if (!this.disposed) this.ensureWarned.delete(sessionId)
+          if (this.disposed) return
+          if (data?.ok !== true) return 'retry'
+          this.ensureWarned.delete(sessionId)
+          if (['started', 'existing', 'loading', 'busy'].includes(data.action)) this.nudge(sessionId)
+          return data.action
         } catch (error) {
           if (!this.disposed && !this.ensureWarned.has(sessionId)) {
             this.ensureWarned.add(sessionId)
             console.warn('[composer-predictions] could not request an on-demand prediction: ' + (error instanceof Error ? error.message : String(error)))
           }
+          if (!this.disposed) return 'retry'
         } finally {
           this.ensuring.delete(sessionId)
         }
@@ -641,6 +706,7 @@ window.__ModuleLoader__.load({
           this.lastFailedPatch = null
           this.setSettings({
             loaded: true, enabled: data?.enabled !== false, predictHistory: data?.predictHistory !== false, style: normalizeStyle(data?.style),
+            predictionRoute: data?.predictionRoute ?? null,
             reasoningEffort: normalizeEffort(data?.reasoningEffort),
             saving: false, error: false,
           })
@@ -652,9 +718,9 @@ window.__ModuleLoader__.load({
       }
 
       /** Commit a confirmed settings save into the shared snapshot and Session states. */
-      applySettings(nextEnabled, nextStyle, nextReasoningEffort, predictHistory) {
+      applySettings(nextEnabled, nextStyle, nextReasoningEffort, predictHistory, predictionRoute) {
         this.setSettings({
-          loaded: true, enabled: nextEnabled, predictHistory, style: normalizeStyle(nextStyle),
+          loaded: true, enabled: nextEnabled, predictHistory, predictionRoute: predictionRoute ?? null, style: normalizeStyle(nextStyle),
           reasoningEffort: normalizeEffort(nextReasoningEffort), saving: false, error: false,
         })
         for (const sessionId of [...this.states.keys()]) {
@@ -677,14 +743,29 @@ window.__ModuleLoader__.load({
           if (this.disposed) return false
           if (data?.ok !== true) throw new Error(data?.error ?? 'settings were refused')
           this.lastFailedPatch = null
-          this.applySettings(data.enabled !== false, data.style, data.reasoningEffort, data.predictHistory !== false)
+          this.applySettings(data.enabled !== false, data.style, data.reasoningEffort, data.predictHistory !== false, data.predictionRoute)
+          void this.loadDiagnostics()
           return true
         } catch (error) {
+          // A stale catalog should not lock the other controls or force a
+          // retry of a route that no longer exists.
+          if (Object.hasOwn(patch, 'predictionRoute')) {
+            if (!this.disposed) this.setSettings({saving:false})
+            return false
+          }
           this.lastFailedPatch = patch
           if (!this.disposed) this.setSettings({ saving: false, error: true })
           console.warn('[composer-predictions] could not save the setting', error)
           return false
         }
+      }
+      reportShown(sessionId, predictionId) {
+        if (!predictionId || this.disposed) return
+        if (document.hidden || this.reported.has(predictionId)) return
+        this.reported.add(predictionId)
+        if (this.reported.size > 300) this.reported.delete(this.reported.values().next().value)
+        void this.request('/feedback', {method:'POST', body:JSON.stringify({sessionId,predictionId,action:'shown',at:Date.now()})})
+          .catch(() => {}) // Measurements must never block typing.
       }
 
       async setEnabled(next) {
@@ -716,7 +797,7 @@ window.__ModuleLoader__.load({
           if (this.disposed) return
           const latest = data !== null && typeof data === 'object' && data.latest !== null && typeof data.latest === 'object'
             ? data.latest : null
-          this.setDiagnostics({ loaded: true, latest, error: false })
+          this.setDiagnostics({ loaded: true, latest, stats: data?.stats ?? null, error: false })
         } catch {
           if (!this.disposed) this.setDiagnostics({ loaded: true, error: true })
         } finally {
@@ -800,6 +881,11 @@ window.__ModuleLoader__.load({
         this.planActive.clear()
         this.cards.clear()
         this.suppressed.clear()
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('compositionstart', this.imeStart, true)
+          document.removeEventListener('compositionend', this.imeEnd, true)
+        }
+        this.reported.clear()
         this.ensuring.clear()
         this.ensureWarned.clear()
       }
@@ -821,7 +907,7 @@ window.__ModuleLoader__.load({
           && input !== undefined && inputActions !== undefined
           && (state.status === 'ready' || state.status === 'preview') && state.prediction !== null
           && !running && planActive !== true && draft === '' && !hasAttachments && phase === 'plain'
-        latest.current = { visible, inputActions, state, sessionId }
+        latest.current = { visible, inputActions, state, sessionId, draft }
         const accepting = useRef(false)
 
         const accept = useCallback(async editor => {
@@ -850,13 +936,16 @@ window.__ModuleLoader__.load({
             // focus change, or insert an outdated suggestion from another tab.
             if (!result?.ok || !now.visible || now.sessionId !== sessionId || now.state.prediction?.text !== text
               || now.state.prediction?.id !== id || runtime.getSession(sessionId).prediction?.id !== id
-              || document.activeElement !== editor || editor.textContent?.trim()
+              || document.activeElement !== editor || runtime.composing.has(editor) || now.draft !== ''
+              || editor.textContent?.trim()
               || !runtime.cards.get(sessionId)?.contains(editor)
               || !runtime.cards.get(sessionId)?.querySelector('.dcp-ghost')) return
-            runtime.hide(sessionId, id)
             const actions = now.inputActions
             const span = actions.captureInsertion()
-            if (actions.insertText(text, span) !== true && !editor.textContent?.trim()) actions.setDraft(text)
+            runtime.hide(sessionId, id)
+            if (actions.insertText(text, span) !== true && !editor.textContent?.trim() && typeof actions.setDraft === 'function') {
+              actions.setDraft(text)
+            }
           } catch (error) {
             console.warn('[composer-predictions] could not accept suggestion', error)
           } finally {
@@ -882,14 +971,28 @@ window.__ModuleLoader__.load({
         useEffect(() => {
           if (!sessionId || !input || !inputActions || !state.loaded || !state.enabled || state.status !== 'idle' || state.error) return
           if (running || planActive || draft !== '' || hasAttachments || phase !== 'plain') return
-          let timer
+          // The host can still be restoring history when the first idle
+          // state arrives. Retry only the eligibility check, never a model call.
+          const delays = [24, 200, 1380]
+          let timer, epoch = 0
           const schedule = () => {
             clearTimeout(timer)
-            if (!document.hidden) timer = setTimeout(() => { void runtime.ensurePrediction(sessionId) }, 80)
+            const current = ++epoch
+            if (document.hidden) return
+            const attempt = async index => {
+              if (current !== epoch || document.hidden) return
+              const action = await runtime.ensurePrediction(sessionId)
+              if (current !== epoch || document.hidden || index + 1 >= delays.length) return
+              if (['busy', 'loading', 'none', 'retry'].includes(action)) {
+                timer = setTimeout(() => { void attempt(index + 1) }, delays[index + 1])
+              }
+            }
+            timer = setTimeout(() => { void attempt(0) }, delays[0])
           }
           schedule()
           document.addEventListener('visibilitychange', schedule)
           return () => {
+            epoch++
             clearTimeout(timer)
             document.removeEventListener('visibilitychange', schedule)
           }
@@ -916,7 +1019,7 @@ window.__ModuleLoader__.load({
             const card = runtime.cards.get(sessionId)
             if (!card || !editor || editor.getAttribute('contenteditable') !== 'true'
               || editor.closest('[data-composer-card]') !== card || !card.querySelector('.dcp-ghost')
-              || editor.textContent?.trim()) return
+              || editor.textContent?.trim() || runtime.composing.has(editor)) return
             if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
             if (event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.metaKey) {
               event.preventDefault()
@@ -963,10 +1066,17 @@ window.__ModuleLoader__.load({
           if (element === null) return undefined
           const card = element.closest('[data-composer-card]')
           if (card !== null) runtime.setCard(sessionId, card)
+          const shown = () => {
+            if (element.isConnected && element.getClientRects?.().length) runtime.reportShown(sessionId,state.prediction.id)
+          }
+          const frame = window.requestAnimationFrame?.(shown)
+          document.addEventListener('visibilitychange',shown)
           return () => {
+            window.cancelAnimationFrame?.(frame)
+            document.removeEventListener('visibilitychange',shown)
             if (card !== null) runtime.clearCard(sessionId, card)
           }
-        }, [visible, sessionId])
+        }, [visible, sessionId, state.prediction?.id])
         if (!visible || state.prediction === null) return null
         // The placeholder layer itself names the textbox, so the visible text
         // doubles as the accessible name while the controller's hidden live
@@ -987,7 +1097,7 @@ window.__ModuleLoader__.load({
     }
 
     function makeSettings(runtime) {
-      const EFFORT_KEYS = new Set(['auto', 'dynamic', 'low', 'medium', 'high', 'xhigh', 'max', 'minimal', 'off', 'none', 'disabled'])
+      const EFFORT_KEYS = new Set(['auto', 'adaptive', 'low', 'medium', 'high', 'xhigh', 'max', 'minimal', 'off', 'none', 'disabled'])
       const LOCAL_KEYS = new Set(['consent', 'observation', 'personal-value', 'clarification', 'error', 'timeout'])
       const SKIP_KEYS = new Set(['closed', 'length', 'no-visible-reply', 'declined', 'empty-output', 'too-long', 'unusable-output'])
       const formatElapsed = value => {
@@ -1015,13 +1125,91 @@ window.__ModuleLoader__.load({
           : status === 'skipped' ? 'warning'
             : status === 'error' || status === 'timeout' ? 'error' : 'neutral'
 
+      function PredictionModel({ t, current, disabled }) {
+        const id = useId()
+        const [catalog,setCatalog] = React.useState(null)
+        const [attempt,reload] = React.useState(0)
+        const [failed,setFailed] = React.useState(false)
+        useEffect(() => {
+          const controller = new AbortController()
+          setCatalog(null)
+          runtime.request('/models', { signal: controller.signal }).then(data => {
+            if (!controller.signal.aborted) setCatalog(data)
+          }).catch(() => {
+            if (!controller.signal.aborted) setCatalog({models:[],partial:true})
+          })
+          return () => controller.abort()
+        }, [attempt])
+        const key = item => item ? JSON.stringify([item.provider,item.model]) : ''
+        const label = item => item.model + ' · ' + item.provider
+        const models = catalog?.models ?? []
+        const missing = current && !models.some(item => key(item) === key(current))
+        const change = async event => {
+          const value = event.target.value
+          const selected = value ? models.find(item => key(item) === value) : null
+          if (selected === undefined || disabled) return
+          setFailed(false)
+          if (!await runtime.saveSettings({predictionRoute:selected})) setFailed(true)
+        }
+        const message = failed ? 'model.failed' : catalog?.partial ? 'model.partial'
+          : catalog && !models.length ? 'model.empty' : null
+        return h(Fragment,null,
+          h('div',{className:'dcp-set-row'},
+            h('label',{htmlFor:id,className:'dcp-set-title'},t('model.label')),
+            h('select',{id,className:'dcp-model',value:key(current),disabled:disabled || (!current && !catalog),
+              title:current ? label(current) + ' · ' + t('model.hint') : t('model.hint'),onChange:change},
+              h('option',{value:''},t(!current && !catalog ? 'model.loading' : 'model.follow')),
+              missing ? h('option',{value:key(current),disabled:true},
+                label(current) + (catalog ? ' (' + t('model.missing') + ')' : '')) : null,
+              models.map(item => h('option',{key:key(item),value:key(item)},label(item))))),
+          message && h('div',{className:'dcp-set-error',role:'alert'},
+            t(message),h('button',{type:'button',className:'dcp-retry',onClick:() => {
+              setFailed(false)
+              reload(n => n + 1)
+            }},t('settings.retry'))))
+      }
+
+      function Usage({ stats, t }) {
+        const [confirm, ask] = React.useState(false)
+        const [failed, setFailed] = React.useState(false)
+        useEffect(() => {
+          if (!confirm) return
+          const timer = setTimeout(() => ask(false), 4000)
+          return () => clearTimeout(timer)
+        }, [confirm])
+        const reset = async () => {
+          if (!confirm) return ask(true)
+          ask(false)
+          try {
+            const ok = await runtime.request('/statistics/reset', {method:'POST',body:JSON.stringify({reset:true})})
+            if (!ok?.ok) throw Error('reset failed')
+            setFailed(false)
+            await runtime.loadDiagnostics()
+          } catch { setFailed(true) }
+        }
+        const rows = stats.timings
+        const columns = ['stage','median','average','p90','count']
+        return h('section',{className:'dcp-card dcp-diag', 'data-prediction-usage':true},
+          h('div',{className:'dcp-diag-head'},
+            h('div',{className:'dcp-set-title', title:t('usage.hint')},t('usage.title')),
+            h('button',{type:'button',className:'dcp-regen',onClick:reset,disabled:!stats.finished},t(confirm ? 'usage.confirm' : 'usage.reset'))),
+          failed && h('span',{role:'alert'},t('settings.error')),
+          rows?.ready?.count ? h('div',{className:'dcp-times'},
+            h('table',{className:'dcp-usage','aria-label':t('usage.hint')},
+              h('thead',null,h('tr',null,columns.map(key =>
+                h('th',{scope:'col',key,title:key === 'p90' ? t('usage.p90.hint') : undefined},t('usage.' + key))))),
+              h('tbody',null,['draw','first','ready'].map(key => h('tr',{key},
+                h('th',{scope:'row',title:t('usage.' + key + '.hint')},t('usage.' + key)),
+                ...columns.slice(1).map(metric => h('td',{key:metric},
+                  metric === 'count' ? rows[key].count : formatElapsed(rows[key][metric]))))))))
+            : h('div',{className:'dcp-set-desc'},t('usage.nodata')))
+
+      }
+
       return function PredictionSettings({ t }) {
         const settings = useSyncExternalStore(runtime.subscribe, runtime.getSettings, runtime.getSettings)
         const diagnostics = useSyncExternalStore(runtime.subscribe, runtime.getDiagnostics, runtime.getDiagnostics)
         const descriptionId = useId()
-        const historyDescriptionId = useId()
-        const styleDescriptionId = useId()
-        const effortDescriptionId = useId()
         useEffect(() => { runtime.loadSettings() }, [])
         // Diagnostics are only polled while this section is mounted, so an
         // idle app does no extra diagnostics traffic. 1.2s keeps a pending run
@@ -1050,7 +1238,7 @@ window.__ModuleLoader__.load({
         const resolvedEffort = typeof latest?.resolvedReasoningEffort === 'string' && latest.resolvedReasoningEffort !== ''
           ? latest.resolvedReasoningEffort : null
         const effortText = resolvedEffort === null
-          ? requestedEffort === 'dynamic' && latest?.dynamicReason && latest?.status === 'ready'
+          ? requestedEffort === 'adaptive' && latest?.dynamicReason && latest?.status === 'ready'
             ? t('diag.dynamic.default') : effortLabel(requestedEffort, t)
           : requestedEffort !== 'auto' && resolvedEffort === requestedEffort
             ? effortLabel(resolvedEffort, t)
@@ -1079,23 +1267,22 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dcp-set-row' },
               h('div', { className: 'dcp-set-text' },
                 h('div', { className: 'dcp-set-title' }, t('settings.history')),
-                h('div', { className: 'dcp-set-desc', id: historyDescriptionId }, t('settings.history.hint')),
               ),
               h('button', {
                 type: 'button', role: 'switch', 'aria-checked': settings.predictHistory,
-                'aria-label': t('settings.history'), 'aria-describedby': historyDescriptionId,
+                'aria-label': t('settings.history'),
                 className: 'dcp-switch', disabled: disabled || !settings.enabled,
                 onClick: () => { void runtime.saveSettings({ predictHistory: !settings.predictHistory }) },
               }, h('span', { className: 'dcp-switch-thumb' })),
             ),
+            h(PredictionModel, {t, current:settings.predictionRoute, disabled}),
             h('div', { className: 'dcp-set-row' },
               h('div', { className: 'dcp-set-text' },
                 h('div', { className: 'dcp-set-title' }, t('settings.style.label')),
-                h('div', { className: 'dcp-set-desc', id: styleDescriptionId }, t('settings.style.description')),
               ),
               h('div', {
                 className: 'dcp-style-group', role: 'group',
-                'aria-label': t('settings.style.label'), 'aria-describedby': styleDescriptionId,
+                'aria-label': t('settings.style.label'),
               }, STYLE_OPTIONS.map(id => h('button', {
                 key: id, type: 'button', className: 'dcp-style-option',
                 'aria-pressed': settings.style === id, 'aria-label': t('settings.style.' + id),
@@ -1106,11 +1293,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dcp-set-row' },
               h('div', { className: 'dcp-set-text' },
                 h('div', { className: 'dcp-set-title' }, t('settings.effort.label')),
-                h('div', { className: 'dcp-set-desc', id: effortDescriptionId }, t('settings.effort.description')),
               ),
               h('div', {
                 className: 'dcp-style-group dcp-effort-group', role: 'group',
-                'aria-label': t('settings.effort.label'), 'aria-describedby': effortDescriptionId,
+                'aria-label': t('settings.effort.label'),
               }, REASONING_EFFORT_OPTIONS.map(id => h('button', {
                 key: id, type: 'button', className: 'dcp-style-option',
                 'aria-pressed': settings.reasoningEffort === id, 'aria-label': t('settings.effort.' + id),
@@ -1125,11 +1311,11 @@ window.__ModuleLoader__.load({
               )
               : null,
           ),
+          diagnostics.stats && h(Usage,{stats:diagnostics.stats,t}),
           h('div', { className: 'dcp-card dcp-diag', 'data-status': diagnostics.error || errorDetail ? 'error' : statusTone(status) },
             h('div', { className: 'dcp-diag-head' },
               h('div', { className: 'dcp-set-text' },
                 h('div', { className: 'dcp-set-title' }, t('diag.title')),
-                h('div', { className: 'dcp-set-desc' }, t('diag.description')),
               ),
               h('button', {
                 type: 'button', className: 'dcp-regen', disabled: !canRegenerate,
@@ -1152,7 +1338,7 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'dcp-diag-label' }, t('diag.status.label')),
                       h('span', { className: 'dcp-diag-value' },
                         h('span', { className: 'dcp-diag-dot', 'aria-hidden': 'true' }),
-                        local && status === 'ready' ? t('diag.local') : statusLabel,
+                        status === 'ready' && latest.cached ? t('diag.cached') : local && status === 'ready' ? t('diag.local') : statusLabel,
                       ),
                       localDetail !== '' ? h('span', { className: 'dcp-diag-note' },
                         status === 'ready' ? localDetail : t('diag.local') + ' · ' + localDetail) : null,

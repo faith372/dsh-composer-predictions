@@ -149,6 +149,11 @@ test('routes are registered under the plugin prefix and report idle state', asyn
   assert.equal(diagnostics.status, 200)
   assert.deepEqual(diagnostics.body, {
     enabled: true, style: 'balanced', reasoningEffort: 'auto', latest: null,
+    stats: {
+      limit: 300, finished: 0,
+      timings: Object.fromEntries(['draw','first','ready'].map(k =>
+        [k, {count:0, median:null, average:null, p90:null}])),
+    },
   })
 
   const wrongMethod = await host.request('GET', `${API_PREFIX}/accept`)
@@ -379,10 +384,10 @@ test('GET state with wait returns the settled result without a second poll', asy
   assert.equal(state.body.prediction.turn, 1)
 })
 
-test('dynamic effort is selectable through settings and reports target and resolved effort', async t => {
+test('legacy requests switch to adaptive and report target and resolved effort', async t => {
   const host = makeHost(t, {efforts:['off','low','max']})
   const saved = await host.request('POST', API_PREFIX + '/settings', {reasoningEffort:'dynamic'})
-  assert.equal(saved.body.reasoningEffort, 'dynamic')
+  assert.equal(saved.body.reasoningEffort, 'adaptive')
   host.completeTurn(1)
   await waitFor(() => host.llmCalls.length === 1)
   const d = (await host.request('GET', API_PREFIX + '/diagnostics')).body.latest
@@ -416,4 +421,70 @@ test('only opt-in clients see provisional text and the host refuses early accept
   assert.equal(ready.status, 'ready')
   assert.equal(ready.prediction.id, draft.prediction.id)
   assert.equal(service.accept(session.id, ready.prediction.id).ok, true)
+})
+
+test('adaptive settings, measurement acknowledgements, stale regeneration ids and reset', async t => {
+  const host = makeHost(t, { efforts: ['low', 'medium', 'high', 'max'] })
+  const post = (path, body) => host.request('POST', API_PREFIX + path, body)
+  const get = async () => (await host.request('GET', API_PREFIX + '/diagnostics')).body.stats
+  const cfg = await post('/settings', { reasoningEffort: 'adaptive' })
+  assert.equal(cfg.body.reasoningEffort, 'adaptive')
+  assert.equal((await post('/settings', { variant: 'B' })).status, 400)
+  host.completeTurn()
+  await waitFor(() => host.service.stateFor(host.session.id).status === 'ready')
+  const ref = { sessionId: host.session.id, predictionId: host.service.stateFor(host.session.id).prediction.id }
+  assert.equal((await post('/regenerate', { ...ref, predictionId: 'old' })).body.reason, 'stale')
+  assert.equal((await post('/regenerate', { predictionId: 'old' })).status, 400)
+  assert.equal((await post('/feedback', { ...ref, action: 'edit' })).status, 400)
+  assert.equal((await post('/feedback', { ...ref, action: 'inserted' })).status, 400)
+  assert.equal((await post('/feedback', { ...ref, action: 'shown' })).body.recorded, true)
+  assert.equal((await post('/feedback', { ...ref, action: 'shown' })).body.recorded, false)
+  assert.equal((await post('/accept', ref)).body.ok, true)
+  assert.equal((await get()).timings.draw.count, 1)
+  assert.equal((await get()).timings.ready.count, 1)
+  assert.equal((await get()).timings.first.count, 1)
+  assert.equal((await post('/statistics/reset', { reset: false })).status, 400)
+  assert.equal((await post('/statistics/reset', { reset: true })).body.ok, true)
+  assert.equal((await get()).timings.draw.count, 0)
+  assert.equal((await post('/feedback', { ...ref, action: 'shown' })).body.recorded, false)
+  assert.equal(host.service.diagnosticsFor().latest.status, 'accepted')
+})
+
+test('model picker lists only registered text pairs and handles unavailable adapters independently', async t => {
+  const host = makeHost(t)
+  const llm = host.service.ctx.llm
+  const models = API_PREFIX + '/models'
+  assert.equal((await host.request('POST',models,{})).status,405)
+  assert.deepEqual((await host.request('GET',models)).body,{models:[],partial:true})
+  llm.listProviders = () => [{id:'one',secret:'hidden'},{id:'two'},{id:'broken'},{id:'one'}]
+  llm.listModels = async provider => {
+    if (provider === 'broken') throw Error('private error detail')
+    return [{id:'same/model',provider,apiKey:'secret'}, {id:'same/model'}, {id:'only-images',inputModalities:['image']},
+      {id:'wrong',provider:'spoof'}, {id:' '}]
+  }
+  const first = {provider:'one',model:'same/model'}
+  const second = {provider:'two',model:'same/model'}
+  assert.deepEqual((await host.request('GET',models)).body,{models:[first,second],partial:true})
+  const select = predictionRoute => host.request('POST',API_PREFIX + '/settings',{predictionRoute})
+  for (const route of [{},'two', {model:'same/model'}, {provider:'two',model:'unlisted'}, {...second,apiKey:'secret'}]) {
+    assert.equal((await select(route)).status,400)
+  }
+  assert.equal(host.service.preferences().predictionRoute,undefined)
+  assert.deepEqual((await select(second)).body.predictionRoute,second)
+  assert.equal(host.llmCalls.length,0)
+  host.completeTurn()
+  await waitFor(() => host.service.stateFor(host.session.id).status === 'ready')
+  assert.equal(host.llmCalls[0].config.provider,'two')
+  assert.equal(host.llmCalls[0].config.model,'same/model')
+  assert.deepEqual(host.session.requestHeader().config,{provider:'p',model:'m'})
+  assert.deepEqual((await select(first)).body.predictionRoute,first)
+  assert.equal(host.service.stateFor(host.session.id).prediction,null)
+  await host.service.ensurePrediction(host.session.id)
+  await waitFor(() => host.service.stateFor(host.session.id).status === 'ready')
+  assert.equal(host.llmCalls[1].config.provider,'one')
+  llm.listModels = async () => []
+  assert.equal((await select(null)).body.predictionRoute,undefined)
+  host.completeTurn(2)
+  await waitFor(() => host.llmCalls.length === 3)
+  assert.equal(host.llmCalls[2].config.provider,'p')
 })

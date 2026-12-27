@@ -454,7 +454,7 @@ function observationFor(events, header = {}) {
   })
 }
 
-function makeStoredEvents({ goal } = {}) {
+function makeStoredEvents({ goal, turn = 1 } = {}) {
   let seq = 0
   const push = (type, data, extra = {}) => ({ type, seq: ++seq, time: seq, ...extra, data })
   const content = value => [{ type: 'text', text: value }]
@@ -469,13 +469,115 @@ function makeStoredEvents({ goal } = {}) {
     }))
   }
   events.push(
-    push('turn/start', { turn: 1 }),
+    push('turn/start', { turn }),
     push('user/message', { role: 'user', source: { kind: 'user' }, content: content('旧对话：把预览图补上，再检查窄窗口。') }, { surfaceOp: 'append' }),
-    push('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: content('预览图已补上，窄窗口还没检查。需要我继续检查吗？') }, stream: [] }, { surfaceOp: 'append' }),
-    push('turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    push('assistant/message', { turn, step: 1, message: { role: 'assistant', content: content('预览图已补上，窄窗口还没检查。需要我继续检查吗？') }, stream: [] }, { surfaceOp: 'append' }),
+    push('turn/end', { turn, reason: { kind: 'completed' } }),
   )
   return events
 }
+
+test('reopening restores unconsumed results, but never accepted or dismissed turns', async t => {
+  useHome(t)
+  const ctx = makeCtx({ observeSession: observationFor(makeStoredEvents()) })
+  const service = startService(t, ctx)
+  for (const action of ['accept', 'dismiss']) {
+    const session = makeSession({ id: action })
+    endTurn(ctx, session)
+    await waitFor(() => service.stateFor(action).status === 'ready')
+    const first = service.stateFor(action).prediction
+    ctx.emit('session/disposed', session)
+    const restored = service.ensurePrediction(action)
+    assert.equal((await service.ensurePrediction(action)).action, 'loading')
+    assert.equal((await restored).action, 'started')
+    await waitFor(() => service.stateFor(action).status === 'ready')
+    const second = service.stateFor(action).prediction
+    assert.notEqual(second.id, first.id)
+    assert.ok(service[action](action, second.id).ok)
+    ctx.emit('session/disposed', session)
+    assert.equal((await service.ensurePrediction(action)).action, 'handled')
+  }
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 4)
+})
+
+test('a disposed session waits for its own turn instead of predicting a stale reply', async t => {
+  useHome(t)
+  let events = makeStoredEvents()
+  const ctx = makeCtx({ observeSession: () => observationFor(events)() })
+  const service = startService(t, ctx)
+  const session = makeSession()
+  endTurn(ctx, session, 2)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  ctx.emit('session/disposed', session)
+  assert.equal((await service.ensurePrediction(session.id)).action, 'none')
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 1)
+  events = makeStoredEvents({ turn: 2 })
+  assert.equal((await service.ensurePrediction(session.id)).action, 'started')
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  assert.equal(service.stateFor(session.id).prediction.turn, 2)
+})
+
+test('reopening still respects the history preference', async t => {
+  useHome(t)
+  const ctx = makeCtx({ observeSession: observationFor(makeStoredEvents()) })
+  const service = startService(t, ctx, { predictHistory: false })
+  const session = makeSession()
+  endTurn(ctx, session)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  ctx.emit('session/disposed', session)
+  assert.equal((await service.ensurePrediction(session.id)).action, 'disabled')
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 1)
+})
+
+test('disposing a pending call permits a new prediction only on return', async t => {
+  useHome(t)
+  let calls = 0
+  const ctx = makeCtx({
+    observeSession: observationFor(makeStoredEvents()),
+    stream: args => ++calls === 1 ? blockingStream({ resolve() {} })(args) : defaultStream(args.options),
+  })
+  const service = startService(t, ctx)
+  const session = makeSession()
+  endTurn(ctx, session)
+  await waitFor(() => calls === 1)
+  ctx.emit('session/disposed', session)
+  assert.equal(ctx.calls[0].signal.aborted, true)
+  assert.equal(service.stateFor(session.id).status, 'idle')
+  assert.equal(calls, 1)
+  assert.equal((await service.ensurePrediction(session.id)).action, 'started')
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  assert.equal(calls, 2)
+})
+
+test('an empty live projection can settle before the idle check without reading history', async t => {
+  useHome(t)
+  const ctx = makeCtx()
+  const service = startService(t, ctx, { predictHistory: false })
+  const session = makeSession({ messages: [] })
+  endTurn(ctx, session)
+  assert.equal(ctx.calls.length, 0)
+  session.deriveMessages = defaultMessages
+  assert.equal((await service.ensurePrediction(session.id)).action, 'started')
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 1)
+})
+
+test('an unavailable live projection recovers from the matching stored turn only', async t => {
+  useHome(t)
+  let events = makeStoredEvents()
+  const ctx = makeCtx({ observeSession: () => observationFor(events)() })
+  const service = startService(t, ctx)
+  const session = makeSession()
+  session.deriveMessages = () => { throw new Error('not yet available') }
+  endTurn(ctx, session, 2)
+  assert.equal((await service.ensurePrediction(session.id)).action, 'none')
+  assert.equal(ctx.calls.length, 0)
+  events = makeStoredEvents({ turn: 2 })
+  assert.equal((await service.ensurePrediction(session.id)).action, 'started')
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  assert.equal(service.stateFor(session.id).prediction.turn, 2)
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 1)
+})
 
 test('selectReasoningEffort maps supported levels, max, and nearest fallbacks', () => {
   const model = ids => ({ reasoning: { efforts: ids.map(id => ({ id })) } })
@@ -699,9 +801,9 @@ test('smart mode waits for idle demand and can exclude older sessions', async t 
   assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 1)
 })
 
-test('LRU cache releases expired records while retaining lightweight dedupe', async t => {
+test('evicted and expired suggestions can be restored on demand', async t => {
   useHome(t)
-  const ctx = makeCtx()
+  const ctx = makeCtx({ observeSession: observationFor(makeStoredEvents()) })
   const service = startService(t, ctx)
   for (let i = 0; i < 65; i++) await service.generate(makeSession({ id: 's' + i }), 1)
   assert.equal(service.entries.size, 20)
@@ -709,7 +811,13 @@ test('LRU cache releases expired records while retaining lightweight dedupe', as
   assert.equal(service.stateFor('s0').status, 'idle')
   service.prune(Date.now() + 31 * 60000)
   assert.equal(service.entries.size, 0)
-  assert.equal((await service.ensurePrediction('s64')).action, 'handled')
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 65)
+  for (const id of ['s0', 's64']) {
+    assert.equal((await service.ensurePrediction(id)).action, 'started')
+    await waitFor(() => service.stateFor(id).status === 'ready')
+    assert.equal((await service.ensurePrediction(id)).action, 'existing')
+  }
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, 67)
 })
 
 test('model work is capped at two concurrent calls and queued work is cancellable', async t => {
@@ -783,33 +891,33 @@ test('default starts at turn end without a browser and wakes a waiting client on
   assert.equal((await superseded).status, 'idle')
 })
 
-test('dynamic chooses per turn, calls the model once and persists only the preference', async t => {
+test('adaptive chooses per turn, calls the model once and persists only the preference', async t => {
   const home = useHome(t)
-  const ctx = makeCtx({ efforts: ['medium', 'max', 'low'] })
+  const ctx = makeCtx({ efforts: ['medium', 'max', 'low', 'high'] })
   const service = startService(t, ctx)
-  await service.setReasoningEffort('dynamic')
+  await service.setReasoningEffort('adaptive')
   const examples = [
     [defaultMessages(), 'low', 'direct'],
-    [[human('帮我诊断一下。'), assistant('你那边还有其他信息吗？')], 'max', 'personal'],
+    [[human('帮我诊断一下。'), assistant('你那边还有其他信息吗？')], 'medium', 'personal'],
     [[human('Please clean up.'), assistant('May I permanently delete the archive?')], 'max', 'approval'],
-    [[human('选红色'), assistant('好的'), human('改为蓝色'), assistant('预览已生成。')], 'max', 'context'],
-    [[human('完成剩下的工作'), assistant('还需整理附录，尚未校对引文。')], 'max', 'choices'],
+    [[human('选红色'), assistant('好的'), human('改为蓝色'), assistant('预览已生成。')], 'high', 'context'],
+    [[human('完成剩下的工作'), assistant('还需整理附录，尚未校对引文。')], 'high', 'choices'],
     [[human('检查下图例'), assistant('检查好了，字号要调大吗？')], 'low', 'direct'],
   ]
   for (const [index, [messages, target, reason]] of examples.entries()) {
     endTurn(ctx, makeSession({ messages }), index + 1)
     await waitFor(() => service.stateFor('session-1').status === 'ready')
     const latest = service.diagnosticsFor().latest
-    assert.equal(latest.reasoningEffort, 'dynamic')
+    assert.equal(latest.reasoningEffort, 'adaptive')
     assert.equal(latest.dynamicTarget, target)
     assert.equal(latest.dynamicReason, reason)
     assert.equal(latest.resolvedReasoningEffort, target)
-    assert.equal(ctx.calls.at(-1).config.maxTokens, target === 'max' ? 4096 : 1024)
+    assert.equal(ctx.calls.at(-1).config.maxTokens, target === 'max' ? 4096 : target === 'high' ? 2048 : 1024)
     assert.equal(ctx.calls.filter(c => c.kind === 'stream').length, index + 1)
   }
-  assert.equal(startService(t, makeCtx()).reasoningEffort, 'dynamic')
+  assert.equal(startService(t, makeCtx()).reasoningEffort, 'adaptive')
   const prefs = JSON.parse(readFileSync(join(home, 'composer-predictions', 'settings.json'), 'utf8'))
-  assert.equal(prefs.reasoningEffort, 'dynamic')
+  assert.equal(prefs.reasoningEffort, 'adaptive')
   assert.ok(!('dynamicReason' in prefs))
   await service.setReasoningEffort('auto')
   await service.ensurePrediction('session-1')
@@ -821,13 +929,13 @@ test('dynamic honors unsupported levels, explicit token caps and model abstentio
   useHome(t)
   for (const efforts of [[], ['low','high']]) {
     const ctx = makeCtx({ efforts, stream: () => defaultStream({}, '<<NO_PREDICTION>>') })
-    const service = startService(t, ctx, { reasoningEffort: 'dynamic', maxOutputTokens: 800 })
+    const service = startService(t, ctx, { reasoningEffort: 'adaptive', maxOutputTokens: 800 })
     await service.generate(makeSession({ messages: [human('请分析'), assistant('What happened on your device?')] }), 1)
     const d = service.diagnosticsFor().latest
     assert.equal(d.localReason, 'declined')
     assert.equal(d.status, 'ready')
-    assert.equal(d.dynamicTarget, 'max')
-    assert.equal(d.resolvedReasoningEffort, efforts.length ? 'high' : null)
+    assert.equal(d.dynamicTarget, 'medium')
+    assert.equal(d.resolvedReasoningEffort, efforts.length ? 'low' : null)
     assert.equal(ctx.calls[0].config.maxTokens, 800)
     assert.equal(ctx.calls.length, 2)
   }
@@ -838,7 +946,7 @@ test('dynamic routes stored goals and respects immediate local skips', async t =
   const events = makeStoredEvents()
   events.push({ type: 'goal/change', data: {goal:{objective:'Finish review',phase:'blocked'}} })
   const ctx = makeCtx({observeSession: observationFor(events)})
-  const service = startService(t, ctx, {reasoningEffort:'dynamic'})
+  const service = startService(t, ctx, {reasoningEffort:'adaptive'})
   await service.ensurePrediction('historical')
   await waitFor(() => service.stateFor('historical').status === 'ready')
   assert.equal(service.diagnosticsFor().latest.dynamicReason, 'goal')
@@ -850,7 +958,7 @@ test('dynamic routes stored goals and respects immediate local skips', async t =
 test('dynamic offers local questions for missing facts and consent, with explicit regeneration still available', async t => {
   useHome(t)
   const ctx = makeCtx({ efforts: ['low','max'] })
-  const service = startService(t, ctx, {reasoningEffort:'dynamic'})
+  const service = startService(t, ctx, {reasoningEffort:'adaptive'})
   const pairs = [
     ['帮我诊断一下。','你在屏幕上看到什么？','observation'],
     ['列出可以清理的内容','请授权永久删除本地文件？','consent'],
@@ -951,7 +1059,7 @@ test('an older unread message can get a useful question offline and stay dismiss
   events.find(e => e.type === 'assistant/message').data.message = assistant(
     '收到一封登录提醒。需要我打开吗？\n打开后它会被标记为已读。\n需要你先同意。')
   const ctx = makeCtx({observeSession: observationFor(events)})
-  const service = startService(t, ctx, {reasoningEffort:'dynamic'})
+  const service = startService(t, ctx, {reasoningEffort:'adaptive'})
   for (const id of ['dismiss','accept']) {
     assert.equal((await service.ensurePrediction(id)).action, 'started')
     const state = service.stateFor(id)
@@ -1011,7 +1119,7 @@ test('an action disguised as a question is replaced on regeneration, but a read-
   useHome(t)
   let reply = '可以打开这封邮件看看吗？'
   const ctx = makeCtx({stream:()=>defaultStream({},reply)})
-  const service = startService(t,ctx,{reasoningEffort:'dynamic'})
+  const service = startService(t,ctx,{reasoningEffort:'adaptive'})
   const messages = [human('检查未读邮件'), assistant('要我打开吗？这会将邮件标为已读。')]
   await service.generate(makeSession({id:'open',messages}), 1, true)
   assert.equal(service.diagnosticsFor().latest.localReason,'clarification')
@@ -1020,4 +1128,174 @@ test('an action disguised as a question is replaced on regeneration, but a read-
   await service.generate(makeSession({id:'check',messages}), 1, true)
   assert.equal(service.diagnosticsFor().latest.localReason,null)
   assert.equal(service.stateFor('check').prediction.text,reply)
+})
+
+test('adaptive keeps the fixed-effort prediction prompt and records display only', async t => {
+  useHome(t)
+  const ctx = makeCtx({ efforts: ['low', 'medium', 'high', 'max'] })
+  const service = startService(t,ctx,{ reasoningEffort:'max', style:'natural' })
+  const session = makeSession({ messages: [human('用白色'), assistant('好的'), human('改为蓝色'), assistant('预览已生成。')] })
+  endTurn(ctx,session)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  const original = ctx.calls.at(-1).options
+  assert.equal(service.diagnosticsFor().latest.resolvedReasoningEffort, 'max')
+  await service.setReasoningEffort('adaptive')
+  await service.ensurePrediction(session.id)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  const upgraded = ctx.calls.at(-1).options
+  assert.equal(service.diagnosticsFor().latest.resolvedReasoningEffort, 'high')
+  assert.deepEqual(upgraded.messages, original.messages)
+  assert.equal(upgraded.system, original.system)
+  const {id, text} = service.stateFor(session.id).prediction
+  assert.equal(service.feedback({sessionId:session.id,predictionId:id,action:'shown'}),true)
+  assert.equal(service.accept(session.id,id).ok,true)
+  assert.equal(service.feedback({sessionId:session.id,predictionId:id,action:'inserted'}),false)
+  ctx.emit('session/event',session,{type:'turn/start',data:{turn:2}})
+  ctx.emit('session/event',session,{type:'user/message',data:human(text)})
+  ctx.emit('session/event',session,{type:'user/message',data:human('额外输入')})
+  const stats = service.diagnosticsFor().stats
+  assert.equal(stats.timings.draw.count,1)
+  assert.equal(stats.timings.ready.count,2)
+  assert.equal(stats.timings.first.count,2)
+  assert.ok(!('compared' in stats))
+  assert.equal(startService(t,makeCtx()).reasoningEffort,'adaptive')
+})
+
+test('targeted regeneration only replaces the named ready result and stays out of automatic statistics', async t => {
+  useHome(t)
+  const ctx = makeCtx({ observeSession: observationFor(makeStoredEvents()) })
+  const service = startService(t,ctx)
+  const session = makeSession()
+  endTurn(ctx,session)
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  const first = service.stateFor(session.id).prediction.id
+  assert.equal((await service.regenerate(session.id,first)).action,'started')
+  await waitFor(() => service.stateFor(session.id).status === 'ready')
+  const second = service.stateFor(session.id).prediction.id
+  assert.notEqual(second,first)
+  assert.equal(service.diagnosticsFor().stats.finished,1)
+  const pending = service.regenerate(session.id,second)
+  service.dismiss(session.id,second)
+  assert.equal((await pending).ok,false)
+  assert.equal(service.stateFor(session.id).status,'idle')
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length,2)
+})
+
+test('legacy config and preferences map to the only adaptive policy and save its canonical id', async t => {
+  const home = useHome(t)
+  const path = join(home,'composer-predictions')
+  mkdirSync(path)
+  writeFileSync(join(path,'settings.json'), JSON.stringify({reasoningEffort:'dynamic',style:'natural',predictHistory:false}))
+  assert.equal(normalizeConfig({reasoningEffort:'dynamic'}).reasoningEffort,'adaptive')
+  const service = startService(t,makeCtx(),{reasoningEffort:'high'})
+  assert.equal(service.reasoningEffort,'adaptive')
+  assert.equal(service.predictHistory,false)
+  assert.equal(service.style,'natural')
+  await service.setStyle('balanced')
+  assert.equal(JSON.parse(readFileSync(join(path,'settings.json'))).reasoningEffort,'adaptive')
+})
+
+test('reopen uses fresh ids without a call or timing sample and never revives consumed suggestions', async t => {
+  useHome(t)
+  const ctx = makeCtx({ observeSession: observationFor(makeStoredEvents()) })
+  const service = startService(t,ctx)
+  for (const id of ['accept','dismiss']) {
+    await service.ensurePrediction(id)
+    await waitFor(() => service.stateFor(id).status === 'ready')
+    const old = service.stateFor(id).prediction
+    ctx.emit('session/disposed',{id})
+    assert.equal(service.stateFor(id).status,'idle')
+    await service.ensurePrediction(id)
+    const fresh = service.stateFor(id).prediction
+    assert.equal(service.diagnosticsFor().latest.cached,true)
+    assert.equal(fresh.text,old.text)
+    assert.notEqual(fresh.id,old.id)
+    assert.equal(service.accept(id,old.id).ok,false)
+    assert.equal(service[id](id,fresh.id).ok,true)
+    ctx.emit('session/disposed',{id})
+    assert.equal((await service.ensurePrediction(id)).action,'handled')
+  }
+  assert.equal(service.diagnosticsFor().stats.timings.ready.count,2)
+  assert.equal(ctx.calls.filter(c => c.kind === 'stream').length,2)
+})
+
+test('reopen validates turn, content, goal, provider, model, settings and absolute expiry before reuse', async t => {
+  useHome(t)
+  let events
+  const ctx = makeCtx({observeSession: () => observationFor(events)()})
+  const service = startService(t,ctx)
+  for (const id of ['turn','content','goal','provider','model','settings','expired','manual','disabled']) {
+    events = makeStoredEvents()
+    await service.ensurePrediction(id)
+    await waitFor(() => service.stateFor(id).status === 'ready')
+    const count = ctx.calls.length
+    ctx.emit('session/disposed',{id})
+    if (id === 'turn') events = makeStoredEvents({turn:2})
+    if (id === 'content') events.at(-2).data.message.content = textBlock('修改了回复。')
+    if (id === 'goal') events = makeStoredEvents({goal:'只检查文字'})
+    if (id === 'provider' || id === 'model') events[0].data.header.config[id] = 'changed'
+    if (id === 'expired') service.diagnostics.get(id).reuseUntil = Date.now()-1
+    if (id === 'settings') await service.setStyle('natural')
+    if (id === 'disabled') { await service.setEnabled(false); await service.setEnabled(true) }
+    if (id === 'manual') await service.regenerate(id)
+    else await service.ensurePrediction(id)
+    await waitFor(() => service.stateFor(id).status === 'ready')
+    assert.equal(ctx.calls.length,count+2,id)
+    assert.equal(service.diagnosticsFor().latest.cached,undefined)
+  }
+})
+
+test('pinning survives restart and takes precedence over conversation, history and bundle default', async t => {
+  useHome(t)
+  const ctx = makeCtx({observeSession:observationFor(makeStoredEvents())})
+  const pinned = {provider:'separate',model:'quick'}
+  const original = {provider:'bundle',model:'default'}
+  ctx.llm.listProviders = () => [{id:'separate'}]
+  ctx.llm.listModels = () => [{id:'quick'}]
+  const fallback = startService(t,ctx,original)
+  assert.deepEqual(fallback.preferences().predictionRoute,original)
+  await fallback.applyPreferences({predictionRoute:pinned})
+  await fallback.setStyle('natural')
+  fallback.dispose()
+  const service = startService(t,ctx,original)
+  assert.deepEqual(service.preferences().predictionRoute,pinned)
+  await service.ensurePrediction('historical')
+  await waitFor(() => service.stateFor('historical').status === 'ready')
+  assert.equal(ctx.calls[0].config.provider,pinned.provider)
+  assert.equal(ctx.calls[0].config.model,pinned.model)
+  await service.regenerate('historical')
+  await waitFor(() => service.stateFor('historical').status === 'ready')
+  assert.equal(ctx.calls[2].config.model,pinned.model)
+  await service.applyPreferences({predictionRoute:null})
+  service.dispose()
+  const reset = startService(t,ctx,original)
+  assert.equal(reset.preferences().predictionRoute,undefined)
+  assert.deepEqual(reset.resolveRoute(makeSession()),{provider:'test-provider',model:'test-model'})
+})
+
+test('switching a pinned model aborts the old request, and failed calls never switch providers', async t => {
+  useHome(t)
+  let release
+  const gate = new Promise(resolve => {release=resolve})
+  const ctx = makeCtx({stream:({options}) => (async function*(){
+    if (options.model === 'separate') throw Error('offline')
+    await gate
+    yield {type:'text-delta', text:'obsolete'}
+    yield {type:'finish',reason:{kind:'stop'}}
+  })()})
+  ctx.llm.listProviders = () => [{id:'other'}]
+  ctx.llm.listModels = () => [{id:'separate'}]
+  const svc = startService(t,ctx)
+  const s = makeSession()
+  endTurn(ctx,s)
+  await waitFor(() => ctx.calls.length===2)
+  await svc.applyPreferences({predictionRoute:{provider:'other',model:'separate'}})
+  assert.equal(ctx.calls[1].signal.aborted,true)
+  release()
+  await svc.ensurePrediction(s.id)
+  await waitFor(() => svc.stateFor(s.id).status === 'ready')
+  assert.equal(ctx.calls.length,4)
+  assert.equal(svc.diagnosticsFor().latest.provider,'other')
+  assert.equal(svc.diagnosticsFor().latest.localReason,'error')
+  assert.notEqual(svc.stateFor(s.id).prediction.text,'obsolete')
 })

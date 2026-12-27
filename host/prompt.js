@@ -253,7 +253,11 @@ export function predictionRejectionReason(raw) {
 export function sentencePreview(raw) {
   if (typeof raw !== 'string' || raw.length > MAX_PREDICTION_CHARS) return null
   const line = raw.trim()
-  if (line.length < 4 || !/[。！？!?]$|[^.\d]\.$/u.test(line)) return null
+  // Conversational Chinese often ends with a question particle and no mark.
+  // Require a longer line and use a longer quiet interval for these previews.
+  if (line.length < 4) return null
+  if (!/[。！？!?]$|[^.\d]\.$/u.test(line) &&
+      !(line.length >= 7 && /\p{Script=Han}[吗呢吧嘛]$/u.test(line))) return null
   if (/[\r\n<>\x00-\x1f\x7f]|^(?:["'“‘「『\x60#*]|[-+]\s)|[\u202a-\u202e\u2066-\u2069]/u.test(line)) return null
   return normalizePrediction(raw) === line ? line : null
 }

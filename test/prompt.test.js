@@ -220,3 +220,10 @@ test('only clean sentence-shaped text can appear before finish', () => {
     assert.equal(sentencePreview(raw), null, raw)
   }
 })
+
+test('recognize a stable unpunctuated Chinese question but keep fragments and labels hidden', () => {
+  assert.equal(sentencePreview('这两个版本还能再对比一下吗'),'这两个版本还能再对比一下吗')
+  for (const x of ['这个呢','这两个版本的差别','预测：可以帮我看看吗','<tag>你能继续处理吗','测试中，','这两个版本还能再对比一下吗，']) {
+    assert.equal(sentencePreview(x),null)
+  }
+})

@@ -8,9 +8,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve))
 
 // Exercise the shipped browser entry point through its DSH slots. Synchronous
 // hooks stand in for the initial render and one state refresh per controller.
-async function mount({ empty = false, hidden = false, preview = false, finalText, accept = () => ({ ok: true }) } = {}) {
+async function mount({ options = [], empty = false, hidden = false, preview = false, finalText, ensure = () => ({ ok: true, action: 'handled' }), accept = () => ({ ok: true }) } = {}) {
   const registrations = {}, slots = {}, drafts = [], requests = [], keys = [], effects = [], timers = new Set()
-  const cards = {}, editors = {}
+  const cards = {}, editors = {}, cleanups = [], traffic = []
   let plugin, current
   const document = { hidden, addEventListener() {}, removeEventListener() {},
     querySelectorAll: () => [], createElement: () => ({ setAttribute() {} }), head: { appendChild() {} } }
@@ -22,6 +22,7 @@ async function mount({ empty = false, hidden = false, preview = false, finalText
     },
   }
   const window = {
+    localStorage: { getItem: key => options.includes(key) ? '1' : null },
     __ModuleLoader__: { load: ({ factory }) => { plugin = factory(() => react) } },
     addEventListener(type, fn) { if (type === 'keydown') keys.push(fn) },
     removeEventListener() {},
@@ -34,10 +35,15 @@ async function mount({ empty = false, hidden = false, preview = false, finalText
       const id = url.searchParams.get('sessionId') ?? JSON.parse(options.body).sessionId
       const action = url.pathname.split('/').pop()
       requests.push([action, id])
+      traffic.push({ action, path, body: options.body && JSON.parse(options.body) })
       const state = empty ? { enabled:true, status:'idle', prediction:null }
         : { enabled:true, status:'ready', prediction:{ id, text:'draft-' + id } }
       if (preview && url.searchParams.has('preview')) state.status = 'preview'
       if (finalText && url.searchParams.has('wait')) state.prediction.text = finalText
+      if (action === 'ensure') {
+        const result = await ensure(id)
+        return { ok: true, json: async () => result }
+      }
       return { ok:true, json: async () => action === 'state' ? state : action === 'accept' ? accept() : { ok:true } }
     },
   })
@@ -52,13 +58,13 @@ async function mount({ empty = false, hidden = false, preview = false, finalText
     const render = slots['conversation.composer.dock']
     render(props)
     // First mount only the watcher. Then render again with the fetched state.
-    effects.shift()()
+    cleanups.push(effects.shift()())
     effects.length = 0
     await flush()
     render(props)
     effects.shift()
     slots['conversation.input.placeholder']?.(props)
-    for (const effect of effects.splice(0)) effect()
+    for (const effect of effects.splice(0)) cleanups.push(effect())
     await flush()
   }
   document.activeElement = editors.B
@@ -70,7 +76,15 @@ async function mount({ empty = false, hidden = false, preview = false, finalText
     }
     return blocked
   }
-  return { key, requests, drafts, editors, cards, timers, registrations, slots }
+  async function tick(delay) {
+    for (const timer of [...timers]) if (timer.delay === delay) {
+      timers.delete(timer)
+      timer.fn()
+    }
+    await flush()
+  }
+  function unmount() { for (const fn of cleanups) fn?.() }
+  return { key, requests, traffic, drafts, editors, cards, timers, registrations, slots, tick, unmount }
 }
 
 test('Tab and Escape are scoped to the focused composer with a rendered ghost', async () => {
@@ -103,10 +117,44 @@ test('stale acceptance and typing during a delayed acknowledgement never write a
 test('idle demand is delayed and hidden documents issue no requests', async () => {
   const ui = await mount({empty:true})
   assert.equal(ui.requests.some(([type]) => type === 'ensure'), false)
-  for (const timer of [...ui.timers]) if (timer.delay === 80) timer.fn()
+  for (const timer of [...ui.timers]) if (timer.delay === 24) timer.fn()
   await flush()
   assert.equal(ui.requests.filter(([type]) => type === 'ensure').length, 2)
   assert.deepEqual((await mount({empty:true, hidden:true})).requests, [])
+})
+
+test('idle checks retry transient responses, stop after success and respect dismissal', async () => {
+  const calls = []
+  const actions = { A: ['busy', 'loading', 'started'], B: ['handled'] }
+  const ui = await mount({ empty: true, ensure(id) {
+    calls.push(id)
+    return { ok: true, action: actions[id].shift() }
+  } })
+  for (const delay of [24, 200, 1380, 1380]) await ui.tick(delay)
+  assert.deepEqual(calls, ['A', 'B', 'A', 'A'])
+})
+
+test('unsettled history and lost acknowledgements have a bounded retry window', async () => {
+  const calls = []
+  const ui = await mount({ empty: true, ensure(id) {
+    calls.push(id)
+    if (id === 'A') return { ok: true, action: 'none' }
+    return calls.length === 2 ? null : { ok: true, action: 'existing' }
+  } })
+  for (const delay of [24, 200, 1380, 1380]) await ui.tick(delay)
+  assert.deepEqual(calls, ['A', 'B', 'A', 'B', 'A'])
+  assert.ok([...ui.timers].every(t => t.delay > 1200))
+})
+
+test('leaving the composer during an idle check cancels later retries', async () => {
+  let resolve
+  const pending = new Promise(r => { resolve = r })
+  const ui = await mount({ empty: true, ensure: () => pending })
+  await ui.tick(24)
+  ui.unmount()
+  resolve({ ok: true, action: 'none' })
+  await flush()
+  assert.equal(ui.timers.size, 0)
 })
 
 test('Tab rechecks a preview and never accepts an unseen revision', async () => {
@@ -139,4 +187,22 @@ test('settings have a dedicated section with a matching navigation icon and no G
   assert.equal(typeof slots['settings.section'],'function')
   assert.equal(typeof slots['settings.section.icon'],'function')
   assert.equal(slots['settings.general.group'],undefined)
+})
+
+test('retired local switches do not intercept Alt+] or suppress previews', async () => {
+  const ui = await mount({preview:true,options:['composer-predictions.steady','composer-predictions.suffix','composer-predictions.shortcut']})
+  assert.ok(ui.traffic.some(x => x.path.includes('preview=')))
+  assert.equal(ui.key(']', {altKey:true}),false)
+  assert.equal(ui.key('Tab'),true)
+  await flush()
+  assert.equal(ui.traffic.some(x => x.action === 'regenerate' || x.body?.action === 'inserted'),false)
+  assert.deepEqual(ui.drafts,[['B','draft-B']])
+})
+
+test('Alt+] leaves a ready suggestion untouched even with a legacy switch', async () => {
+  const ui = await mount({ options:['composer-predictions.shortcut'] })
+  assert.equal(ui.key(']', {altKey:true}), false)
+  await flush()
+  assert.deepEqual(ui.traffic.filter(x => x.action === 'regenerate'),[])
+  assert.deepEqual(ui.drafts,[])
 })

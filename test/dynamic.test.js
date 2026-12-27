@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { chooseDynamicEffort } from '../host/dynamic.js'
+import { chooseAdaptiveEffort } from '../host/dynamic.js'
 
-const route = (...texts) => chooseDynamicEffort(JSON.stringify({
+const route = (...texts) => chooseAdaptiveEffort(JSON.stringify({
   messages: texts.map((text,i) => ({role:i % 2 ? 'assistant' : 'user', text})),
 }))
 
@@ -17,14 +17,14 @@ test('a single gap, resolved choice or isolated restriction does not inflate eff
 })
 
 test('retain effort for actual choices, user corrections and dependencies', () => {
-  for (const messages of [
-    ['开始测试','还有两项，仍需测横屏，尚未测竖屏。'],
-    ['规划行程','高铁还是飞机？'],
-    ['做成白色','好','改为绿色','可以改。'],
-    ['期限是三天','收到','按之前的要求继续','正在整理。'],
-    ['请看一下','May I delete the folder?'],
-    ['先列出方案','好的','继续','还需测试，仍需打包。'],
-  ]) assert.equal(route(...messages).target, 'max')
+  for (const [target, ...messages] of [
+    ['high','开始测试','还有两项，仍需测横屏，尚未测竖屏。'],
+    ['medium','规划行程','高铁还是飞机？'],
+    ['high','做成白色','好','改为绿色','可以改。'],
+    ['high','期限是三天','收到','按之前的要求继续','正在整理。'],
+    ['max','请看一下','May I delete the folder?'],
+    ['high','先列出方案','好的','继续','还需测试，仍需打包。'],
+  ]) assert.equal(route(...messages).target, target)
 })
 
 test('do not locally discard supplied information, denials or qualified goodbyes', () => {
@@ -36,8 +36,8 @@ test('do not locally discard supplied information, denials or qualified goodbyes
 })
 
 test('retain standing multi-step rules without treating every old restriction as permanent', () => {
-  assert.equal(route('以后收到材料都要登记并归档。','明白','这份也收到了。','要登记吗？').target, 'max')
-  assert.equal(route('Always review and document every change.', 'Understood.', 'Fix the padding.', 'I found the problem.').target, 'max')
+  assert.equal(route('以后收到材料都要登记并归档。','明白','这份也收到了。','要登记吗？').target, 'high')
+  assert.equal(route('Always review and document every change.', 'Understood.', 'Fix the padding.', 'I found the problem.').target, 'high')
   assert.equal(route('上次不要改标题。','处理好了。','现在换一张照片。','需要换背景吗？').target, 'low')
 })
 
@@ -47,4 +47,16 @@ test('unrelated counts do not establish a budget and read receipts can span para
   assert.equal(route('Compare 2 phones','What is your budget?').clarify,'personal-value')
   assert.equal(route('My budget is $180','What is your budget?').clarify,undefined)
   assert.equal(route('Check my inbox', 'Should I open the message? It will be marked as read.').clarify,'consent')
+})
+
+const dialogue = (...text) => ({ messages:text.map((text,i) => ({role:i%2?'assistant':'user',text})) })
+
+test('adaptive uses four tiers and respects explicit closure and permission gates', () => {
+  const route=(...text)=>chooseAdaptiveEffort(dialogue(...text))
+  assert.equal(route('继续','还没测窄屏。').target,'low')
+  assert.equal(route('帮我选','高铁还是飞机？').target,'medium')
+  assert.equal(route('用白色','收到','改为蓝色','已修改。').target,'high')
+  assert.equal(route('只要蓝色','收到','改为白色，其他不要动','还有哪些要改？').target,'max')
+  assert.equal(route('先到这里','好的。').skip,'closed')
+  assert.equal(route('帮我看看邮件','打开将标为已读。是否需要我点开？').clarify,'consent')
 })

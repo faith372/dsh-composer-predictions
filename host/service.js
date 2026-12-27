@@ -14,9 +14,10 @@
  *  - Settings can read the latest run's status, elapsed time, token usage, and
  *    explicitly regenerate that suggestion.
  */
+import { PredictionStatistics } from './statistics.js'
 import { localFollowUp, isClarifyingQuestion } from './followup.js'
-import { chooseDynamicEffort } from './dynamic.js'
-import { randomUUID } from 'node:crypto'
+import { chooseAdaptiveEffort } from './dynamic.js'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -33,11 +34,12 @@ import {
 } from './prompt.js'
 import { applyGoalChange, extractGoalFromEvents, reconstructTranscript } from './history.js'
 
-export const REASONING_EFFORT_IDS = Object.freeze(['auto', 'low', 'medium', 'high', 'max', 'dynamic'])
+export const REASONING_EFFORT_IDS = Object.freeze(['auto', 'low', 'medium', 'high', 'max', 'adaptive'])
 export const DEFAULT_REASONING_EFFORT = 'auto'
 
 /** Coerce a stored/config value into a supported prediction reasoning preference. */
 export function normalizeReasoningEffort(value) {
+  if (value === 'dynamic') return 'adaptive' // Migrate legacy preferences on read.
   return REASONING_EFFORT_IDS.includes(value) ? value : DEFAULT_REASONING_EFFORT
 }
 
@@ -66,6 +68,29 @@ function settingsPath() {
   return join(home, 'composer-predictions', 'settings.json')
 }
 
+const validId = id => typeof id === 'string' && id.length <= 512 && id !== '' && id === id.trim() && !/[\u0000-\u001f\u007f]/u.test(id)
+function modelRoute(value) {
+  if (!validId(value?.provider) || !validId(value?.model)) return null
+  return { provider: value.provider, model: value.model }
+}
+const sameModel = (a,b) => a?.provider === b?.provider && a?.model === b?.model
+
+/** Only expose registered text model ids. One broken adapter must not block the others. */
+async function readCatalog(query) {
+  let timer
+  try {
+    const results = await Promise.race([
+      query(),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 2500) }),
+    ])
+    return Array.isArray(results) ? results : null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** @returns stored preferences; fields are undefined when never set. */
 function readStoredSettings() {
   try {
@@ -73,10 +98,13 @@ function readStoredSettings() {
     if (!existsSync(file)) return {}
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
     return {
+      // Absent inherits a bundle default. Explicit null follows the conversation.
+      predictionRoute: parsed?.predictionRoute === null ? null : modelRoute(parsed?.predictionRoute) ?? undefined,
       predictHistory: typeof parsed?.predictHistory === 'boolean' ? parsed.predictHistory : undefined,
       enabled: typeof parsed?.enabled === 'boolean' ? parsed.enabled : undefined,
       style: STYLE_IDS.includes(parsed?.style) ? parsed.style : undefined,
-      reasoningEffort: REASONING_EFFORT_IDS.includes(parsed?.reasoningEffort) ? parsed.reasoningEffort : undefined,
+      reasoningEffort: parsed?.reasoningEffort === 'dynamic' || REASONING_EFFORT_IDS.includes(parsed?.reasoningEffort)
+        ? normalizeReasoningEffort(parsed.reasoningEffort) : undefined,
     }
   } catch {
     return {}
@@ -84,11 +112,11 @@ function readStoredSettings() {
 }
 
 /** Persist preferences atomically. @param settings - complete stored preferences. */
-function writeStoredSettings({ enabled, style, reasoningEffort, predictHistory }) {
+function writeStoredSettings({ enabled, style, reasoningEffort, predictHistory, predictionRoute }) {
   const file = settingsPath()
   mkdirSync(dirname(file), { recursive: true })
   const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, JSON.stringify({ enabled, style, reasoningEffort, predictHistory }, null, 2), 'utf8')
+  writeFileSync(temporary, JSON.stringify({ enabled, style, reasoningEffort, predictHistory, predictionRoute }, null, 2), 'utf8')
   renameSync(temporary, file)
 }
 
@@ -229,6 +257,8 @@ export class PredictionService {
     this.ctx = ctx
     this.config = config
     const stored = readStoredSettings()
+    this.stats = new PredictionStatistics()
+    this.routeOverride = stored.predictionRoute
     this.predictHistory = stored.predictHistory ?? config.predictHistory
     this.enabled = stored.enabled === undefined ? config.enabled : stored.enabled
     this.style = normalizeStyle(stored.style === undefined ? config.style : stored.style)
@@ -286,6 +316,7 @@ export class PredictionService {
     this.entries.clear()
     this.diagnostics.clear()
     this.busy.clear()
+    this.stats.clear()
     this.handled.clear()
     this.goals.clear()
     clearInterval(this.sweep)
@@ -368,6 +399,8 @@ export class PredictionService {
     this.live.delete(id)
     this.handled.delete(id)
     this.invalidate(id, 'superseded')
+    // Even a duplicated turn number cannot revive a pre-turn suggestion.
+    delete this.diagnostics.get(id)?.reusable
     if (event.type === 'turn/start') {
       this.busy.add(id)
       return
@@ -392,12 +425,24 @@ export class PredictionService {
     const entry = this.entries.get(sessionId)
     if (entry === undefined) return
     this.entries.delete(sessionId)
+    // Losing the cached text is not a user decision. A reopened composer
+    // can request it again. Accepted and dismissed entries are already gone.
+    if ((reason === 'disposed' || reason === 'expired')
+      && (entry.status === 'pending' || entry.status === 'ready')
+      && this.handled.get(sessionId) === entry.turn) {
+      this.handled.delete(sessionId)
+    }
+    if (reason === 'disposed' && entry.outcome === 'ready' && !entry.localReason && !entry.manual) {
+      // The existing bounded diagnostic owns the text. No second text store.
+      entry.reusable = true
+    }
     this.abortEntry(entry, reason)
     delete entry.controller
     if (entry.outcome === 'pending' || entry.outcome === 'ready') {
       entry.outcome = reason === 'disabled' || reason === 'disposed' ? 'cancelled' : 'superseded'
       if (typeof entry.completedAt !== 'number') entry.completedAt = Date.now()
     }
+    this.stats.update(entry)
   }
 
   abortEntry(entry, reason) {
@@ -407,15 +452,37 @@ export class PredictionService {
     }
   }
 
+  get predictionRoute() {
+    return this.routeOverride === undefined ? modelRoute(this.config) : this.routeOverride
+  }
+
+  async modelCatalog() {
+    const llm = this.ctx.llm
+    const providers = await readCatalog(() => llm.listProviders())
+    if (!providers) return { models: [], partial: true }
+    let partial = false
+    const ids = [...new Set(providers.map(p => p?.id).filter(validId))]
+    const groups = await Promise.all(ids.map(async provider => {
+      const items = await readCatalog(() => llm.listModels(provider))
+      if (!items) { partial = true; return [] }
+      const models = new Set()
+      for (const item of items) {
+        if (item?.provider != null && item.provider !== provider) continue
+        if (Array.isArray(item?.inputModalities) && item.inputModalities.length && !item.inputModalities.includes('text')) continue
+        if (validId(item?.id)) models.add(item.id)
+      }
+      return [...models].map(model => ({ provider, model }))
+    }))
+    return { models: groups.flat(), partial }
+  }
+
   resolveRoute(session) {
+    const pinned = this.predictionRoute
+    if (pinned) return pinned
     const header = typeof session.requestHeader === 'function' ? session.requestHeader() : undefined
     const headerConfig = header?.config
     let provider = headerConfig?.provider
     let model = headerConfig?.model
-    if (this.config.provider !== '' && this.config.model !== '') {
-      provider = this.config.provider
-      model = this.config.model
-    }
     if ((typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') && typeof this.ctx.get === 'function') {
       try {
         const selection = this.ctx.get('agentDefaultModel')?.currentSelection?.()
@@ -454,27 +521,42 @@ export class PredictionService {
     }
   }
 
+  transcriptFor(session) {
+    try {
+      return buildPredictionInput(
+        typeof session.deriveMessages === 'function' ? session.deriveMessages() : [],
+        this.config.maxContextChars,
+        { goal: this.goalForSession(session) },
+      )
+    } catch (error) {
+      this.warn('could not read prediction context', error)
+      return null
+    }
+  }
+
   /**
    * Generate one prediction for a settled reply.
    * @param {any} session - live Session, or a read-only snapshot adapter.
    * @param {number} turn - turn number that just ended.
+   * @param {boolean} [manual] - true for explicit regeneration.
+   * @param {ReturnType<typeof buildPredictionInput>} [preparedTranscript] - already checked live input.
    */
-  async generate(session, turn, manual = false) {
+  async generate(session, turn, manual = false, preparedTranscript) {
     const sessionId = session?.id
     if (this.disposed || !this.enabled || typeof sessionId !== 'string' || sessionId === '') return
-    this.remember(this.handled, sessionId, turn)
     const createdAt = Date.now()
     const runSeq = ++this.runSeq
-    const transcript = buildPredictionInput(
-      typeof session.deriveMessages === 'function' ? session.deriveMessages() : [],
-      this.config.maxContextChars,
-      { goal: this.goalForSession(session) },
-    )
+    const transcript = preparedTranscript ?? this.transcriptFor(session)
     const context = transcript && JSON.parse(transcript.input)
-    const policy = context && chooseDynamicEffort(context)
-    const decision = this.reasoningEffort === 'dynamic' ? policy : null
+    const adaptive = this.reasoningEffort === 'adaptive'
+    const policy = context && chooseAdaptiveEffort(context)
+    const decision = adaptive ? policy : null
     const skip = transcript?.closed ? 'closed' : policy?.skip
+    // At turn/end the live message projection can still be empty. Leave
+    // this case eligible for the composer's on-demand read.
+    if (transcript !== null) this.remember(this.handled, sessionId, turn)
     if (transcript === null || (skip && !manual)) {
+      if (transcript && !manual) this.stats.begin({ id: randomUUID(), sessionId, createdAt, outcome: 'skipped' })
       this.putDiagnostic(sessionId, {
         runSeq, sessionId, turn, createdAt, completedAt: Date.now(), outcome: 'skipped',
         skipped: transcript ? skip : 'no-visible-reply', status: 'idle', regenerable: !!transcript,
@@ -505,6 +587,7 @@ export class PredictionService {
       accessedAt: createdAt,
       transcript: { included: transcript.included, total: transcript.total, chars: transcript.input.length },
     }
+    const previous = this.diagnostics.get(sessionId)
     this.entries.set(sessionId, entry)
     this.prune()
     this.putDiagnostic(sessionId, entry)
@@ -518,12 +601,27 @@ export class PredictionService {
     const local = reason => this.publish(entry, localFollowUp(context, policy.clarify), reason)
     try {
       if (decision?.clarify && !manual) {
+        this.stats.begin(entry)
         local(decision.clarify)
         return
       }
       const route = this.resolveRoute(session)
       entry.provider = route.provider
       entry.model = route.model
+      if (!manual && this.predictHistory) {
+        entry.fingerprint = createHash('sha256').update(transcript.input).digest('hex')
+        if (previous?.reusable && previous.turn === turn && previous.fingerprint === entry.fingerprint
+          && previous.provider === route.provider && previous.model === route.model
+          && previous.style === entry.style && previous.reasoningEffort === entry.reasoningEffort
+          && previous.reuseUntil > createdAt) {
+          entry.cached = true
+          entry.reuseUntil = previous.reuseUntil
+          entry.resolvedReasoningEffort = previous.resolvedReasoningEffort
+          this.publish(entry, previous.text)
+          return
+        }
+      }
+      this.stats.begin(entry)
       stage = 'queue'
       await this.acquire(signal)
       acquired = true
@@ -553,6 +651,7 @@ export class PredictionService {
       for await (const chunk of prepared.stream(options)) {
         if (signal.aborted) throw signal.reason ?? new Error('prediction aborted')
         if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text) {
+          if (chunk.text.trim()) entry.firstTextAt ??= Date.now()
           raw += chunk.text
           clearTimeout(previewTimer)
           // Coalesce adjacent deltas. A second sentence, rejection or error
@@ -568,7 +667,7 @@ export class PredictionService {
               entry.preview = line
               entry.previewedAt = Date.now()
               this.wakeWaiters(entry, true)
-            }, 12)
+            }, /[吗呢吧嘛]$/u.test(line) ? 40 : 4)
           }
         } else if (chunk.type === 'usage') {
           rawUsage = chunk.usage
@@ -606,6 +705,7 @@ export class PredictionService {
       if (!this.isCurrent(sessionId, entry)) return
       if (entry.controller?.signal.aborted) return
       if (rawUsage !== null) entry.tokens = summarizeUsage(rawUsage)
+      if (stage === 'route') this.stats.begin(entry)
       const timedOut = timeoutSignal.aborted
       entry.status = 'error'
       entry.outcome = timedOut ? 'timeout' : 'error'
@@ -621,6 +721,7 @@ export class PredictionService {
       this.warn(`prediction failed for session ${sessionId} turn ${turn} at ${stage}: ${entry.error}`)
     } finally {
       clearTimeout(previewTimer)
+      this.stats.update(entry)
       delete entry.preview
       this.wakeWaiters(entry)
       if (acquired) this.release()
@@ -638,6 +739,7 @@ export class PredictionService {
     entry.text = text
     entry.localReason = localReason
     entry.completedAt = Date.now()
+    if (entry.fingerprint && !localReason) entry.reuseUntil ??= entry.completedAt + 5 * 60000
     delete entry.controller
   }
 
@@ -730,6 +832,7 @@ export class PredictionService {
         startedAt: latest.createdAt,
         completedAt: completed ? latest.completedAt : null,
         elapsedMs: Math.max(0, (completed ? latest.completedAt : Date.now()) - latest.createdAt),
+        firstTextMs: latest.firstTextAt == null ? null : Math.max(0, latest.firstTextAt - latest.createdAt),
         tokens: latest.tokens ?? null,
         contextChars: latest.transcript?.chars ?? null,
         provider: latest.provider ?? null,
@@ -740,6 +843,7 @@ export class PredictionService {
         ...(latest.decision ? { dynamicTarget: latest.decision.target, dynamicReason: latest.decision.reason } : {}),
         skipped: latest.skipped ?? null,
         localReason: latest.localReason ?? null,
+        ...(latest.cached ? { cached: true } : {}),
         error: latest.error ?? null,
         stage: latest.stage ?? null,
         preview: previewText(latest.text, 90),
@@ -750,6 +854,7 @@ export class PredictionService {
       enabled: this.enabled,
       style: this.style,
       reasoningEffort: this.reasoningEffort,
+      stats: this.stats.summary(),
       latest: view,
     }
   }
@@ -814,8 +919,9 @@ export class PredictionService {
     const live = this.live.get(sessionId)
     if (!live && !this.predictHistory) return { ok: true, action: 'disabled' }
     const session = live?.ref.deref()
+    const transcript = session && this.transcriptFor(session)
     let loaded
-    if (session) {
+    if (transcript) {
       loaded = { session, turn: live.turn }
     } else {
       const ticket = this.beginRead(sessionId)
@@ -824,7 +930,7 @@ export class PredictionService {
     }
     if (!loaded || this.disposed || !this.enabled || this.busy.has(sessionId)
       || this.handled.has(sessionId) || this.entries.has(sessionId)) return { ok: true, action: 'none' }
-    void this.generate(loaded.session, loaded.turn).catch(error => this.warn('on-demand prediction failed to start', error))
+    void this.generate(loaded.session, loaded.turn, false, transcript).catch(error => this.warn('on-demand prediction failed to start', error))
     return { ok: true, action: 'started' }
   }
 
@@ -839,7 +945,10 @@ export class PredictionService {
     if (this.reads.get(id) !== ticket) return false
     this.reads.delete(id)
     const live = this.live.get(id)
-    if (loaded && live && loaded.turn < live.turn) return false
+    // A session can be released before its last turn reaches storage.
+    // Keep the known turn as a lower bound even after losing its live ref.
+    const knownTurn = live?.turn ?? this.diagnostics.get(id)?.turn
+    if (loaded && Number.isInteger(knownTurn) && loaded.turn < knownTurn) return false
     if (loaded && live && loaded.turn > live.turn) this.live.delete(id)
     return true
   }
@@ -849,8 +958,9 @@ export class PredictionService {
    * history for a session. Unlike ensurePrediction this ignores the automatic
    * handled marker, but still refuses while a model turn is running.
    * @param {string} [sessionId] - target session; defaults to the latest diagnostic's session.
+   * @param {string} [predictionId] - optional expected ready suggestion id.
    */
-  async regenerate(sessionId) {
+  async regenerate(sessionId, predictionId) {
     if (!this.enabled || this.disposed) return { ok: false, reason: 'disabled' }
     let target = typeof sessionId === 'string' ? sessionId : ''
     if (target === '') {
@@ -862,9 +972,17 @@ export class PredictionService {
     }
     if (target === '') return { ok: false, reason: 'no-record' }
     if (this.busy.has(target)) return { ok: false, reason: 'running' }
+    // A caller can bind a request to one ready suggestion. Check it again after
+    // reading history in case the suggestion was dismissed or replaced.
+    const matches = () => {
+      const entry = this.entries.get(target)
+      return predictionId === undefined || (entry?.status === 'ready' && predictionId === entry.id)
+    }
+    if (!matches()) return { ok: false, reason: 'stale' }
     const ticket = this.beginRead(target)
     const loaded = await this.loadHistoricalTurn(target)
     if (!this.finishRead(target, ticket, loaded)) return { ok: false, reason: 'superseded' }
+    if (!matches()) return { ok: false, reason: 'stale' }
     if (loaded === null) return { ok: false, reason: 'no-history' }
     if (!this.enabled || this.disposed) return { ok: false, reason: 'disabled' }
     if (this.busy.has(target)) return { ok: false, reason: 'running' }
@@ -884,6 +1002,7 @@ export class PredictionService {
     if (entry.status !== 'ready' || entry.id !== predictionId) return { ok: false, reason: 'stale' }
     this.reads.delete(sessionId)
     entry.outcome = 'accepted'
+    this.stats.update(entry)
     if (typeof entry.completedAt !== 'number') entry.completedAt = Date.now()
     delete entry.controller
     this.entries.delete(sessionId)
@@ -903,6 +1022,7 @@ export class PredictionService {
     if (entry.outcome === 'pending' || entry.outcome === 'ready') {
       this.reads.delete(sessionId)
       entry.outcome = 'dismissed'
+      this.stats.update(entry)
       if (typeof entry.completedAt !== 'number') entry.completedAt = Date.now()
     }
     this.entries.delete(sessionId)
@@ -911,26 +1031,55 @@ export class PredictionService {
     return { ok: true }
   }
 
+  feedback({ sessionId, predictionId, action, at }) {
+    const entry = this.diagnostics.get(sessionId)
+    if (!entry || entry.id !== predictionId) return false
+    return action === 'shown' && this.stats.shown(entry, at)
+  }
+
   /** Stored preferences projected for API/diagnostics. */
   preferences() {
-    return { enabled: this.enabled, style: this.style, reasoningEffort: this.reasoningEffort, predictHistory: this.predictHistory }
+    const predictionRoute = this.predictionRoute
+    return {
+      enabled: this.enabled, style: this.style, reasoningEffort: this.reasoningEffort, predictHistory: this.predictHistory,
+      ...(predictionRoute ? { predictionRoute } : {}),
+    }
   }
 
   /** Persist and apply any preference change as one atomic refresh. */
   async applyPreferences(patch = {}) {
+    const selecting = Object.hasOwn(patch, 'predictionRoute')
+    const route = modelRoute(patch.predictionRoute)
+    if (selecting && patch.predictionRoute !== null) {
+      if (!route || !Object.keys(patch.predictionRoute).every(key => key === 'provider' || key === 'model')) {
+        throw Object.assign(new Error('invalid prediction model'), { status: 400 })
+      }
+      const catalog = await this.modelCatalog()
+      if (!catalog.models.some(item => sameModel(item,route))) {
+        throw Object.assign(new Error('prediction model unavailable'), { status: 400 })
+      }
+      if (this.disposed) throw Object.assign(new Error('plugin disposed'), { status: 409 })
+    }
+    const nextRoute = selecting ? route : this.routeOverride
+    const modelChanged = selecting && !sameModel(route,this.predictionRoute)
     const nextEnabled = patch.enabled === undefined ? this.enabled : patch.enabled
     const nextStyle = patch.style === undefined ? this.style : patch.style
-    const nextEffort = patch.reasoningEffort === undefined ? this.reasoningEffort : patch.reasoningEffort
+    const nextEffort = patch.reasoningEffort === undefined ? this.reasoningEffort : normalizeReasoningEffort(patch.reasoningEffort)
     const enabledChanged = nextEnabled !== this.enabled
-    const preferencesChanged = nextStyle !== this.style || nextEffort !== this.reasoningEffort
+    const preferencesChanged = modelChanged || nextStyle !== this.style || nextEffort !== this.reasoningEffort
     const nextHistory = patch.predictHistory ?? this.predictHistory
     if (!enabledChanged && !preferencesChanged && nextHistory === this.predictHistory) return this.preferences()
-    writeStoredSettings({ enabled: nextEnabled, style: nextStyle, reasoningEffort: nextEffort, predictHistory: nextHistory })
+    writeStoredSettings({
+      enabled: nextEnabled, style: nextStyle, reasoningEffort: nextEffort, predictHistory: nextHistory,
+      predictionRoute: nextRoute,
+    })
+    this.routeOverride = nextRoute
     this.predictHistory = nextHistory
     this.enabled = nextEnabled
     this.style = nextStyle
     this.reasoningEffort = nextEffort
     this.reads.clear()
+    for (const d of this.diagnostics.values()) delete d.reusable
     if (!nextHistory) {
       for (const [id, entry] of this.entries) {
         if (!this.live.has(id) && !entry.manual && ['pending', 'ready'].includes(entry.status)) {
@@ -966,9 +1115,9 @@ export class PredictionService {
 
   /** Persist the reasoning-effort preference, refreshing ready/pending suggestions. */
   async setReasoningEffort(next) {
-    if (!REASONING_EFFORT_IDS.includes(next)) throw new TypeError('reasoningEffort must be one of ' + REASONING_EFFORT_IDS.join(', '))
+    if (next !== 'dynamic' && !REASONING_EFFORT_IDS.includes(next)) throw new TypeError('reasoningEffort must be one of ' + REASONING_EFFORT_IDS.join(', '))
     await this.applyPreferences({ reasoningEffort: next })
-    return next
+    return this.reasoningEffort
   }
 
   /** Abort pending calls and drop cached suggestions. */

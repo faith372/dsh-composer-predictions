@@ -8,7 +8,6 @@ function ready(stats, id, ms, local = false) {
     createdAt: Date.now() - 1200, resolvedReasoningEffort: 'medium',
     localReason: local ? 'timeout' : null, error: local ? 'provider unavailable' : null,
   }
-  entry.firstTextAt = entry.createdAt + ms / 2
   entry.completedAt = entry.createdAt + ms
   stats.begin(entry)
   stats.update(entry)
@@ -27,8 +26,7 @@ test('bounded model-only window computes medians, means and nearest-rank P90', (
   assert.equal(r.finished,11)
   assert.equal(stats.rows.has('expired'),false)
   assert.deepEqual(r.timings.draw,{ count:10, median:550, average:550, p90:900 })
-  assert.deepEqual(r.timings.first,{ count:10, median:275, average:275, p90:450 })
-  assert.deepEqual(r.timings.ready,r.timings.draw)
+  assert.deepEqual(Object.keys(r.timings), ['draw'])
   assert.doesNotMatch(JSON.stringify([...stats.rows.values()]),/只在诊断|unavailable/)
   stats.clear()
   assert.equal(stats.summary().timings.draw.median,null)
@@ -44,14 +42,14 @@ test('a preview counts once after validation, never after error or reset', () =>
   entry.outcome = 'error'
   stats.update(entry)
   assert.equal(stats.summary().timings.draw.count,0)
-  const b = { ...entry, id:'b', outcome:'pending' }
+  const b = { id:'b', createdAt:entry.createdAt, outcome:'pending', preview:'再看看' }
   stats.begin(b)
   stats.shown(b,b.createdAt+300)
   b.outcome = 'ready'
   b.completedAt = b.createdAt+500
   stats.update(b)
-  const {draw,first,ready} = stats.summary().timings
-  assert.deepEqual([draw.median,first.median,ready.median],[300,null,500])
+  assert.deepEqual(stats.summary().timings.draw,{count:1,median:300,average:300,p90:300})
+  assert.equal(b.displayMs,300)
   stats.clear()
   stats.update(b)
   assert.equal(stats.shown(b),false)
@@ -67,6 +65,27 @@ test('unseen completions and slow display do not dilute each other', () => {
     stats.update(entry)
     if (id === 'b') stats.shown(entry,entry.createdAt+700)
   }
-  const {draw,ready} = stats.summary().timings
-  assert.deepEqual([draw.count,draw.median,ready.count,ready.median],[1,700,2,100])
+  assert.deepEqual(stats.summary().timings.draw,{count:1,median:700,average:700,p90:700})
+})
+
+test('latest retains the first display time after reset and ignores duplicate acknowledgements', () => {
+  const stats = new PredictionStatistics()
+  const e = ready(stats,'fresh',200)
+  assert.equal(e.displayMs,200)
+  stats.clear()
+  assert.equal(stats.shown(e,Date.now()),false)
+  assert.equal(e.displayMs,200)
+  assert.equal(stats.summary().timings.draw.count,0)
+})
+
+test('manual, cached and local display times stay out of automatic model statistics', () => {
+  const stats = new PredictionStatistics()
+  for (const kind of ['manual','cached','localReason']) {
+    const entry = { id:kind, outcome:'ready', createdAt:Date.now()-200, text:'yes', [kind]:true }
+    stats.begin(entry)
+    stats.update(entry)
+    stats.shown(entry,entry.createdAt+12)
+    assert.equal(entry.displayMs,12)
+  }
+  assert.equal(stats.summary().timings.draw.count,0)
 })

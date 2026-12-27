@@ -243,11 +243,6 @@ function errorText(error) {
   return String(error)
 }
 
-function previewText(text, limit = 90) {
-  if (typeof text !== 'string') return null
-  return text.length > limit ? text.slice(0, limit) + '…' : text
-}
-
 export class PredictionService {
   /**
    * @param {any} ctx - Host-owned context carrying webServer, llm, sessionQuery, and event buses.
@@ -651,7 +646,6 @@ export class PredictionService {
       for await (const chunk of prepared.stream(options)) {
         if (signal.aborted) throw signal.reason ?? new Error('prediction aborted')
         if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text) {
-          if (chunk.text.trim()) entry.firstTextAt ??= Date.now()
           raw += chunk.text
           clearTimeout(previewTimer)
           // Coalesce adjacent deltas. A second sentence, rejection or error
@@ -832,7 +826,7 @@ export class PredictionService {
         startedAt: latest.createdAt,
         completedAt: completed ? latest.completedAt : null,
         elapsedMs: Math.max(0, (completed ? latest.completedAt : Date.now()) - latest.createdAt),
-        firstTextMs: latest.firstTextAt == null ? null : Math.max(0, latest.firstTextAt - latest.createdAt),
+        displayMs: latest.displayMs ?? null,
         tokens: latest.tokens ?? null,
         contextChars: latest.transcript?.chars ?? null,
         provider: latest.provider ?? null,
@@ -841,12 +835,13 @@ export class PredictionService {
         reasoningEffort: latest.reasoningEffort ?? null,
         resolvedReasoningEffort: latest.resolvedReasoningEffort ?? null,
         ...(latest.decision ? { dynamicTarget: latest.decision.target, dynamicReason: latest.decision.reason } : {}),
+        ...(latest.decision?.detail ? { dynamicDetail: latest.decision.detail } : {}),
         skipped: latest.skipped ?? null,
         localReason: latest.localReason ?? null,
         ...(latest.cached ? { cached: true } : {}),
         error: latest.error ?? null,
         stage: latest.stage ?? null,
-        preview: previewText(latest.text, 90),
+        preview: latest.text ?? latest.preview ?? null,
         canRegenerate: this.enabled && latest.regenerable === true && latest.outcome !== 'pending' && !this.busy.has(latest.sessionId),
       }
     }

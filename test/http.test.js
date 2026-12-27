@@ -151,8 +151,7 @@ test('routes are registered under the plugin prefix and report idle state', asyn
     enabled: true, style: 'balanced', reasoningEffort: 'auto', latest: null,
     stats: {
       limit: 300, finished: 0,
-      timings: Object.fromEntries(['draw','first','ready'].map(k =>
-        [k, {count:0, median:null, average:null, p90:null}])),
+      timings: { draw:{count:0, median:null, average:null, p90:null} },
     },
   })
 
@@ -441,11 +440,14 @@ test('adaptive settings, measurement acknowledgements, stale regeneration ids an
   assert.equal((await post('/feedback', { ...ref, action: 'shown' })).body.recorded, false)
   assert.equal((await post('/accept', ref)).body.ok, true)
   assert.equal((await get()).timings.draw.count, 1)
-  assert.equal((await get()).timings.ready.count, 1)
-  assert.equal((await get()).timings.first.count, 1)
+  const {latest,stats} = host.service.diagnosticsFor()
+  assert.equal(stats.timings.draw.median,latest.displayMs)
+  assert.deepEqual(Object.keys(stats.timings),['draw'])
+  assert.equal('firstTextMs' in latest,false)
   assert.equal((await post('/statistics/reset', { reset: false })).status, 400)
   assert.equal((await post('/statistics/reset', { reset: true })).body.ok, true)
   assert.equal((await get()).timings.draw.count, 0)
+  assert.equal(host.service.diagnosticsFor().latest.displayMs,latest.displayMs)
   assert.equal((await post('/feedback', { ...ref, action: 'shown' })).body.recorded, false)
   assert.equal(host.service.diagnosticsFor().latest.status, 'accepted')
 })

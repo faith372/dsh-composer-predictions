@@ -38,15 +38,14 @@ window.__ModuleLoader__.load({
         'settings.effort.adaptive': '动态 2.0',
         'settings.effort.adaptive.hint': '直接跟进用低档，普通选择用中档，多项任务或纠正用高档，授权或复杂冲突保留最高档',
         'effort.adaptive': '动态 2.0',
-        'usage.title': '使用统计', 'usage.reset': '清空统计', 'usage.confirm': '确认清空',
-        'usage.stage': '耗时', 'usage.median': '中位数', 'usage.average': '平均', 'usage.p90': 'P90', 'usage.count': '样本',
-        'usage.draw': '灰字出现', 'usage.first': '模型首字', 'usage.ready': '预测定稿',
-        'usage.draw.hint': '从预测开始到灰字首次可见，含等待输入框空闲的时间',
-        'usage.first.hint': '从预测开始到模型返回首段正文',
-        'usage.ready.hint': '从预测开始到模型输出通过检查，可以填入',
-        'usage.p90.hint': '90% 的样本耗时不超过这个值',
-        'usage.hint': '本次运行最近 300 次自动预测，仅统计成功的模型结果',
-        'usage.nodata': '暂无模型耗时数据',
+        'usage.title': '预测显示耗时', 'usage.reset': '清空统计', 'usage.confirm': '确认清空',
+        'usage.median': '中位数',
+        'usage.average': '平均值',
+        'usage.p90': 'P90',
+        'usage.count': '样本数',
+        'usage.p90.hint': '90% 的结果在这个时间内出现',
+        'usage.hint': '从预测开始到灰字首次出现，统计最近 300 次自动预测中实际显示的有效模型结果',
+        'usage.nodata': '暂无已显示的模型预测',
         'settings.title': '启用输入框预测',
         'model.label': '预测模型', 'model.follow': '跟随当前对话',
         'model.hint': '可见上下文会发送给所选服务商，聊天模型保持不变',
@@ -80,12 +79,9 @@ window.__ModuleLoader__.load({
         'diag.loadError': '诊断信息读取失败。',
         'diag.loading': '正在读取诊断…',
         'diag.retry': '重试',
-        'diag.empty': '还没有预测记录。助手完成回复后会在这里显示状态、耗时和 token 用量。',
         'diag.status.label': '状态',
-        'diag.time.label': '耗时',
-        'diag.tokens.label': 'Token',
         'diag.status.pending': '生成中…',
-        'diag.status.ready': '已就绪',
+        'diag.status.ready': '待显示',
         'diag.status.accepted': '已采用',
         'diag.status.dismissed': '已忽略',
         'diag.status.superseded': '已被新回合取代',
@@ -101,15 +97,6 @@ window.__ModuleLoader__.load({
         'diag.skip.length': '输出达到 token 上限而被截断',
         'diag.skip.finish': '生成被中断（{kind}）',
         'diag.skip.other': '{reason}',
-        'diag.tokens.total': '{total} tokens',
-        'diag.tokens.breakdown': '输入 {input} · 输出 {output}',
-        'diag.tokens.unavailable': '未上报',
-        'diag.errorDetail': '错误：{message}',
-        'diag.preview': '上条建议：{text}',
-        'diag.meta.model': '模型：{provider} / {model}',
-        'diag.meta.effort': '推理：{effort}',
-        'diag.meta.style': '风格：{style}',
-        'diag.effortResolved': '{resolved}（选择：{requested}）',
         'effort.auto': '自动',
         'effort.low': '低',
         'effort.medium': '中',
@@ -124,40 +111,65 @@ window.__ModuleLoader__.load({
         'settings.style.natural': '自然',
         'settings.style.natural.hint': '模仿近期用语，给出简短回应或追问',
         'settings.history': '打开旧对话时预测',
-        'diag.context': '上下文 {count} 字符',
         'diag.cached': '已复用',
         'diag.local': '本地建议',
-        'diag.local.consent': '需本人授权，未调用模型',
-        'diag.local.observation': '需提供观察结果，未调用模型',
-        'diag.local.personal-value': '需确认预算，未调用模型',
-        'diag.local.clarification': '改用本地追问，保留你的决定权',
-        'diag.local.error': '模型不可用',
-        'diag.local.timeout': '模型超时',
         'diag.skip.closed': '用户已明确结束对话，未调用模型',
-        'diag.dynamic.direct': '直接跟进',
-        'diag.dynamic.approval': '涉及操作授权',
-        'diag.dynamic.personal': '需要用户提供信息',
-        'diag.dynamic.goal': '目标暂停或受阻',
-        'diag.dynamic.context': '多轮约束或指代',
-        'diag.dynamic.choices': '多个待办或选项',
-        'diag.dynamic.long': '长消息与约束',
-        'diag.dynamic.route': '动态目标 {target}，原因是{reason}',
-        'diag.dynamic.default': '模型默认档位',
+        'diag.empty': '还没有预测记录',
+        'diag.shown': '已显示',
+        'diag.delay': '用时 {time}',
+        'diag.delayHint': '从本次预测开始到灰字首次出现',
+        'diag.effort': '推理档位',
+        'diag.why': '选档原因',
+        'diag.whyLocal': '来源说明',
+        'diag.whySkip': '跳过原因',
+        'diag.whyError': '失败原因',
+        'diag.details': '详情',
+        'diag.tokens.total': '{total} tokens',
+        'diag.tokens.breakdown': '输入 {input} · 输出 {output}',
+        'diag.context': '上下文 {count} 字符',
+        'diag.dynamic.default': '模型默认',
+        'diag.level': '{level}档',
+        'diag.adjusted': '目标 {target} · 实际 {actual}',
+        'diag.dynamic.direct': '未发现多项待办或冲突要求，可以直接跟进上条回复。',
+        'diag.dynamic.question': '上条回复提出了一个问题，可以直接回应。',
+        'diag.dynamic.oneGap': '上条回复只提到一项待办，可以直接跟进。',
+        'diag.dynamic.approval': '下一步可能需要你的授权，要避免替你作决定。',
+        'diag.dynamic.personal': '上条回复在询问你的情况，需要核对你已提供的信息。',
+        'diag.dynamic.goal': '当前目标暂停或受阻，需要先确认如何继续。',
+        'diag.dynamic.paused': '当前目标已暂停，需确认是否继续。',
+        'diag.dynamic.blocked': '当前目标受阻，需要先确认阻碍是什么。',
+        'diag.dynamic.context': '这轮沿用了前面的要求，需要结合上下文判断。',
+        'diag.dynamic.choices': '上条回复包含多个选项或待办，需要判断优先顺序。',
+        'diag.dynamic.tasks': '还有多项工作待完成，需要判断先做哪一项。',
+        'diag.dynamic.alternatives': '上条回复给出了多个选项，需要结合你的偏好判断。',
+        'diag.dynamic.long': '这轮消息较长，需要从中找出关键要求。',
+        'diag.dynamic.conflict': '多项要求相互影响，需要核对优先顺序和限制。',
+        'diag.dynamic.correction': '你调整了要求，需要按最新说法判断下一步。',
+        'diag.dynamic.standing': '前面有持续生效的要求，需要一起考虑。',
+        'diag.dynamic.constraints': '前几轮提出了多项限制，需要逐一核对。',
+        'diag.dynamic.reference': '这轮提到了前面的内容，需要确认具体指的是哪一项。',
+        'diag.local.consent': '这一步需要你同意，插件只给出追问。',
+        'diag.local.observation': '需要你提供实际看到的内容，插件先提示如何查看。',
+        'diag.local.personal-value': '还没有明确预算，插件先给出追问。',
+        'diag.local.clarification': '需要你本人确认，已换成本地追问。',
+        'diag.local.error': '模型调用失败，已改用本地建议。',
+        'diag.local.timeout': '等待模型超时，已改用本地建议。',
+        'diag.reused': '这段对话没有变化，沿用上次未处理的预测。',
+        'diag.local.fallback': '{reason}，已改用本地建议。',
       },
       en: {
         'settings.group': 'Composer predictions',
         'settings.effort.adaptive': 'Dynamic 2.0',
         'settings.effort.adaptive.hint': 'Low for direct replies, Medium for simple choices, High for revisions, Max for conflicts or approvals',
         'effort.adaptive': 'Dynamic 2.0',
-        'usage.title': 'Usage', 'usage.reset': 'Clear stats', 'usage.confirm': 'Confirm reset',
-        'usage.stage': 'Latency', 'usage.median': 'Median', 'usage.average': 'Mean', 'usage.p90': 'P90', 'usage.count': 'Samples',
-        'usage.draw': 'First display', 'usage.first': 'First text', 'usage.ready': 'Final text',
-        'usage.draw.hint': 'Time to visible text, including time waiting for an idle composer',
-        'usage.first.hint': 'Time to the first text from the model',
-        'usage.ready.hint': 'Time to a validated suggestion ready to insert',
-        'usage.p90.hint': '90% of the samples took this long or less',
-        'usage.hint': 'Successful model results in the last 300 automatic predictions this run',
-        'usage.nodata': 'No model timings yet',
+        'usage.title': 'Time to display', 'usage.reset': 'Clear stats', 'usage.confirm': 'Confirm reset',
+        'usage.median': 'Median',
+        'usage.average': 'Mean',
+        'usage.p90': 'P90',
+        'usage.count': 'Samples',
+        'usage.p90.hint': '90% of results appeared within this time',
+        'usage.hint': 'Time from prediction start to the first visible suggestion. Includes displayed model results from the last 300 automatic attempts.',
+        'usage.nodata': 'No model suggestions displayed yet',
         'settings.title': 'Enable composer predictions',
         'model.label': 'Prediction model', 'model.follow': 'Follow conversation',
         'model.hint': 'Sends visible context to this provider. The chat model stays unchanged.',
@@ -191,12 +203,9 @@ window.__ModuleLoader__.load({
         'diag.loadError': 'Could not read diagnostics.',
         'diag.loading': 'Loading diagnostics…',
         'diag.retry': 'Try again',
-        'diag.empty': 'No prediction yet. After the assistant finishes a reply, its status, elapsed time, and token usage will appear here.',
         'diag.status.label': 'Status',
-        'diag.time.label': 'Elapsed',
-        'diag.tokens.label': 'Tokens',
         'diag.status.pending': 'Generating…',
-        'diag.status.ready': 'Ready',
+        'diag.status.ready': 'Awaiting display',
         'diag.status.accepted': 'Accepted',
         'diag.status.dismissed': 'Dismissed',
         'diag.status.superseded': 'Replaced by a newer turn',
@@ -212,15 +221,6 @@ window.__ModuleLoader__.load({
         'diag.skip.length': 'Output hit the token limit and was truncated',
         'diag.skip.finish': 'Generation was interrupted ({kind})',
         'diag.skip.other': '{reason}',
-        'diag.tokens.total': '{total} tokens',
-        'diag.tokens.breakdown': 'input {input} · output {output}',
-        'diag.tokens.unavailable': 'Not reported',
-        'diag.errorDetail': 'Error: {message}',
-        'diag.preview': 'Last suggestion: {text}',
-        'diag.meta.model': 'Model: {provider} / {model}',
-        'diag.meta.effort': 'Reasoning: {effort}',
-        'diag.meta.style': 'Style: {style}',
-        'diag.effortResolved': '{resolved} (selected: {requested})',
         'effort.auto': 'Auto',
         'effort.low': 'Low',
         'effort.medium': 'Medium',
@@ -235,25 +235,51 @@ window.__ModuleLoader__.load({
         'settings.style.natural': 'Natural',
         'settings.style.natural.hint': 'Match recent phrasing with a short reply or question',
         'settings.history': 'Predict in older conversations',
-        'diag.context': 'Context {count} chars',
         'diag.cached': 'Reused',
         'diag.local': 'Local suggestion',
-        'diag.local.consent': 'Needs your consent. No model call.',
-        'diag.local.observation': 'Needs your observation. No model call.',
-        'diag.local.personal-value': 'Needs your budget. No model call.',
-        'diag.local.clarification': 'Used a local question to leave the decision to you.',
-        'diag.local.error': 'Model unavailable',
-        'diag.local.timeout': 'Model timed out',
         'diag.skip.closed': 'User ended the conversation. No model call.',
-        'diag.dynamic.direct': 'Direct follow-up',
-        'diag.dynamic.approval': 'Action approval',
-        'diag.dynamic.personal': 'User input needed',
-        'diag.dynamic.goal': 'Paused or blocked goal',
-        'diag.dynamic.context': 'Earlier context needed',
-        'diag.dynamic.choices': 'Multiple tasks or options',
-        'diag.dynamic.long': 'Long message or constraints',
-        'diag.dynamic.route': 'Dynamic target {target} · {reason}',
+        'diag.empty': 'No predictions yet',
+        'diag.shown': 'Displayed',
+        'diag.delay': 'Display time {time}',
+        'diag.delayHint': 'Time until this suggestion first appeared in the composer',
+        'diag.effort': 'Reasoning',
+        'diag.why': 'Why this level',
+        'diag.whyLocal': 'Source',
+        'diag.whySkip': 'Why skipped',
+        'diag.whyError': 'Failure',
+        'diag.details': 'Details',
+        'diag.tokens.total': '{total} tokens',
+        'diag.tokens.breakdown': 'Input {input} · Output {output}',
+        'diag.context': '{count} context characters',
         'diag.dynamic.default': 'Model default',
+        'diag.level': '{level}',
+        'diag.adjusted': 'Target {target} · Actual {actual}',
+        'diag.dynamic.direct': 'The latest reply is enough for a direct follow-up.',
+        'diag.dynamic.question': 'The last reply asks a question that can be answered directly.',
+        'diag.dynamic.oneGap': 'The reply mentions one outstanding task to follow up on.',
+        'diag.dynamic.approval': 'The next step may require your permission. The suggestion should leave that decision to you.',
+        'diag.dynamic.personal': 'The reply asks for personal details. The model needs to check what you already supplied.',
+        'diag.dynamic.goal': 'The current goal is paused or blocked. The next step needs clarification.',
+        'diag.dynamic.paused': 'The goal is paused. The next step depends on whether to resume.',
+        'diag.dynamic.blocked': 'The current goal is blocked. The obstacle needs to be identified first.',
+        'diag.dynamic.context': 'This turn depends on instructions from earlier in the conversation.',
+        'diag.dynamic.choices': 'The reply presents multiple options or tasks to weigh.',
+        'diag.dynamic.tasks': 'Several tasks remain. The next step depends on their priority.',
+        'diag.dynamic.alternatives': 'The reply offers several options to weigh against your preferences.',
+        'diag.dynamic.long': 'This exchange is long enough to require closer reading.',
+        'diag.dynamic.conflict': 'Several requirements interact, so their priorities and limits need checking.',
+        'diag.dynamic.correction': 'You revised a requirement. The latest instruction takes priority.',
+        'diag.dynamic.standing': 'An earlier standing instruction still applies.',
+        'diag.dynamic.constraints': 'Several constraints from recent turns need checking.',
+        'diag.dynamic.reference': 'This turn refers back to an earlier item that needs to be identified.',
+        'diag.local.consent': 'This step needs your permission. The plugin suggests a question.',
+        'diag.local.observation': 'The answer depends on what you see. The suggestion asks how to check.',
+        'diag.local.personal-value': 'The budget is unknown. The suggestion asks for clarification.',
+        'diag.local.clarification': 'The model made an assumption. A local question replaces it.',
+        'diag.local.error': 'The model request failed. A local suggestion was used.',
+        'diag.local.timeout': 'The model timed out. A local suggestion was used.',
+        'diag.reused': 'The conversation is unchanged, so the previous suggestion was reused.',
+        'diag.local.fallback': '{reason}. A local suggestion was used.',
       },
     }
 
@@ -263,16 +289,12 @@ window.__ModuleLoader__.load({
 .dcp-model option{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1)}
 .dcp-model:disabled{opacity:.6;cursor:default}
 @container (max-width:480px){.dcp-set-row:has(.dcp-model){flex-direction:column;align-items:stretch;gap:8px}.dcp-model{max-width:100%}}
-.dcp-times{overflow-x:auto}
-.dcp-usage{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums;line-height:1.5;color:var(--dsw-alias-label-primary)}
-.dcp-usage th,.dcp-usage td{text-align:right;padding:10px 6px;white-space:nowrap;font-weight:400}
-.dcp-usage th:first-child{text-align:left}
-.dcp-usage thead th{color:var(--dsw-alias-label-secondary);font-size:13px;padding-top:2px}
-.dcp-usage tbody tr{border-top:1px solid var(--dsw-alias-border-l2)}
-.dcp-usage tbody tr:first-child>*{font-weight:600}
-.dcp-usage tbody tr:last-child>*{padding-bottom:2px}
-@container (max-width:410px){.dcp-usage{font-size:13px}.dcp-usage th,.dcp-usage td{padding:8px 3px}}
-
+.dcp-usage{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:2px 0 4px;row-gap:14px;font-variant-numeric:tabular-nums}
+.dcp-usage>div{display:flex;flex-direction:column;gap:5px;min-width:0}
+.dcp-usage>div+div{padding-inline-start:16px;border-inline-start:1px solid var(--dsw-alias-border-l2)}
+.dcp-usage dt{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.dcp-usage dd{margin:0;font-size:18px;font-weight:550;line-height:24px;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary)}
+@container (max-width:420px){.dcp-usage{grid-template-columns:repeat(2,minmax(0,1fr))}.dcp-usage>div:nth-child(odd){padding-inline-start:0;border:0}}
 /* The host placeholder is single-line, absolute, and pointer-transparent for
    the default hint. While our ghost is inside it, turn it into a flow box
    layered over the empty editor with the same top pad and line rhythm: its
@@ -301,26 +323,38 @@ window.__ModuleLoader__.load({
 @container (max-width:600px){.dcp-set-row:has(.dcp-style-group){flex-direction:column;align-items:flex-start;gap:10px}.dcp-set-row{gap:12px}}
 .dcp-effort-group .dcp-style-option{padding:0 9px}
 .dcp-diag{padding:16px;display:flex;flex-direction:column;gap:10px}
-.dcp-diag-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.dcp-diag-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.dcp-latest{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px 16px;align-items:center}
+.dcp-latest:not(:first-child){border-top:1px solid var(--dsw-alias-border-l2);margin-top:2px;padding-top:12px}
+.dcp-latest .dcp-regen{grid-column:3;grid-row:1;justify-self:end}
+.dcp-diag-summary{display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;min-width:0}
+.dcp-diag-summary>*+*{border-inline-start:1px solid var(--dsw-alias-border-l2);padding-inline-start:14px}
+@container (max-width:510px){.dcp-latest{grid-template-columns:minmax(0,1fr) auto}.dcp-latest .dcp-regen{grid-column:2}.dcp-diag-summary{grid-column:1/-1;grid-row:2}}
 .dcp-regen{box-sizing:border-box;height:28px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,transparent);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;white-space:nowrap;cursor:pointer;flex:none}
 .dcp-regen:hover:not(:disabled){background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2))}
 .dcp-regen:disabled{cursor:default;opacity:0.5}
 .dcp-regen:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary)));outline-offset:1px}
-.dcp-diag-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.85fr) minmax(0,1.2fr);gap:8px}
-.dcp-diag-cell{display:flex;flex-direction:column;gap:3px;min-width:0;padding:9px 10px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2))}
-.dcp-diag-label{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary))}
 .dcp-diag-value{display:flex;align-items:center;gap:6px;font-size:13px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;min-width:0;overflow-wrap:anywhere}
-.dcp-diag-note{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.dcp-diag-note{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .dcp-diag-note-error{color:var(--dsw-alias-state-error-primary,var(--dsw-alias-label-secondary))}
 .dcp-diag-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary))}
 .dcp-diag[data-status='active'] .dcp-diag-dot{background:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary))}
 .dcp-diag[data-status='success'] .dcp-diag-dot{background:var(--dsw-alias-state-success-primary,var(--dsw-alias-brand-primary))}
 .dcp-diag[data-status='warning'] .dcp-diag-dot{background:var(--dsw-alias-state-warning-primary,var(--dsw-alias-brand-primary))}
 .dcp-diag[data-status='error'] .dcp-diag-dot{background:var(--dsw-alias-state-error-primary,var(--dsw-alias-brand-primary))}
-.dcp-diag-preview{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
-.dcp-diag-meta{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));overflow-wrap:anywhere}
+.dcp-diag-preview{font:inherit;font-size:14px;color:var(--dsw-alias-label-primary);line-height:1.6;overflow-wrap:anywhere;margin:0;padding:10px 12px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2))}
+.dcp-explanation{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 14px;margin:0;font-size:13px;line-height:20px}
+.dcp-explanation dt{color:var(--dsw-alias-label-secondary)}
+.dcp-explanation dd{margin:0;overflow-wrap:anywhere}
+.dcp-info{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.dcp-info summary{cursor:pointer;display:flex;gap:8px;justify-content:space-between;align-items:center;list-style:none}
+.dcp-info summary::-webkit-details-marker{display:none}
+.dcp-info summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.dcp-info-toggle{display:inline-flex;align-items:center;gap:6px;flex:none}
+.dcp-info-toggle::after{content:'';width:6px;height:6px;border-right:1.5px solid;border-bottom:1.5px solid;transform:translateY(-2px) rotate(45deg);margin-right:2px}
+.dcp-info[open] .dcp-info-toggle::after{transform:translateY(2px) rotate(225deg)}
+.dcp-info-extra{padding-top:6px}
 .dcp-diag-empty{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
-@container (max-width:380px){.dcp-diag-grid{grid-template-columns:1fr}.dcp-regen{align-self:flex-start}}
 .dcp-switch{box-sizing:border-box;position:relative;flex:0 0 auto;width:36px;height:20px;padding:2px;border:0;border-radius:999px;corner-shape:round;background:var(--dsw-alias-border-l3,var(--dsw-alias-border-l2));cursor:pointer}
 .dcp-switch[aria-checked='true']{background:var(--dsw-alias-brand-primary)}
 .dcp-switch:disabled{cursor:default;opacity:0.5}
@@ -1169,7 +1203,7 @@ window.__ModuleLoader__.load({
             }},t('settings.retry'))))
       }
 
-      function Usage({ stats, t }) {
+      function Usage({ stats, t, hasLatest }) {
         const [confirm, ask] = React.useState(false)
         const [failed, setFailed] = React.useState(false)
         useEffect(() => {
@@ -1187,23 +1221,73 @@ window.__ModuleLoader__.load({
             await runtime.loadDiagnostics()
           } catch { setFailed(true) }
         }
-        const rows = stats.timings
-        const columns = ['stage','median','average','p90','count']
-        return h('section',{className:'dcp-card dcp-diag', 'data-prediction-usage':true},
-          h('div',{className:'dcp-diag-head'},
-            h('div',{className:'dcp-set-title', title:t('usage.hint')},t('usage.title')),
-            h('button',{type:'button',className:'dcp-regen',onClick:reset,disabled:!stats.finished},t(confirm ? 'usage.confirm' : 'usage.reset'))),
-          failed && h('span',{role:'alert'},t('settings.error')),
-          rows?.ready?.count ? h('div',{className:'dcp-times'},
-            h('table',{className:'dcp-usage','aria-label':t('usage.hint')},
-              h('thead',null,h('tr',null,columns.map(key =>
-                h('th',{scope:'col',key,title:key === 'p90' ? t('usage.p90.hint') : undefined},t('usage.' + key))))),
-              h('tbody',null,['draw','first','ready'].map(key => h('tr',{key},
-                h('th',{scope:'row',title:t('usage.' + key + '.hint')},t('usage.' + key)),
-                ...columns.slice(1).map(metric => h('td',{key:metric},
-                  metric === 'count' ? rows[key].count : formatElapsed(rows[key][metric]))))))))
-            : h('div',{className:'dcp-set-desc'},t('usage.nodata')))
+        const draw = stats.timings?.draw
+        return h(Fragment, null,
+          h('div', { className: 'dcp-diag-head' },
+            h('div', { className:'dcp-set-title', title:t('usage.hint') }, t('usage.title')),
+            h('button', { type:'button', className:'dcp-regen', onClick:reset, disabled:!draw?.count },
+              t(confirm ? 'usage.confirm' : 'usage.reset'))),
+          failed && h('span', {role:'alert'}, t('settings.error')),
+          draw?.count ? h('dl', { className:'dcp-usage', 'aria-label':t('usage.hint') },
+            ['median','average','p90','count'].map(key =>
+              h('div', {key},
+                h('dt', {title:key === 'p90' ? t('usage.p90.hint') : undefined}, t('usage.' + key)),
+                h('dd', null, key === 'count' ? formatCount(draw.count) : formatElapsed(draw[key])))))
+            : hasLatest && h('div', {className:'dcp-set-desc'}, t('usage.nodata')))
+      }
 
+      // The user should see the rule that actually fired, and any mismatch
+      // between its target and the provider's supported effort.
+      function PredictionDetails({ latest, t }) {
+        const { localReason, skipped, cached, provider, model, dynamicReason, dynamicDetail,
+          dynamicTarget, resolvedReasoningEffort: actual, tokens, preview, status, error } = latest
+        const mode = normalizeEffort(latest.reasoningEffort)
+        const adaptive = mode === 'adaptive' && dynamicReason
+        const level = id => ['low','medium','high','xhigh','max','minimal'].includes(id)
+          ? t('diag.level', {level:effortLabel(id,t)}) : effortLabel(id,t)
+        const target = adaptive ? dynamicTarget : mode === 'auto' ? null : mode
+        const actualLabel = actual ? level(actual) : t('diag.dynamic.default')
+        const running = status === 'pending'
+        const visibleLevel = running && !actual ? null : actualLabel
+        const selected = adaptive || mode === 'auto' ? effortLabel(mode,t) : null
+        const fields = []
+        const row = (label, text) => {
+          if (!text) return
+          fields.push(h('dt', {key:label}, t('diag.' + label)), h('dd', {key:label+'-value'}, text))
+        }
+        if (skipped) {
+          row('whySkip', skipReasonLabel(skipped,t))
+        } else if (localReason) {
+          row('whyLocal', LOCAL_KEYS.has(localReason) ? t('diag.local.' + localReason)
+            : t('diag.local.fallback', {reason:skipReasonLabel(localReason,t)}))
+        } else if (cached) {
+          row('whyLocal', t('diag.reused'))
+        } else if (error) {
+          row('whyError', error)
+        } else if (provider) {
+          const displayLevel = target && visibleLevel && target !== actual
+            ? t('diag.adjusted', {target:level(target), actual:actualLabel}) : visibleLevel
+          row('effort', [selected,displayLevel].filter(Boolean).join(' · '))
+          if (adaptive) row('why', t('diag.dynamic.' + (dynamicDetail || dynamicReason)))
+        }
+
+        const meta = [
+          model && provider ? model + ' · ' + provider : null,
+          STYLE_OPTIONS.includes(latest.style) && t('settings.style.' + latest.style),
+          tokens && t('diag.tokens.total', {total:formatCount(tokens.totalTokens)}),
+        ].filter(Boolean).join(' · ')
+        const extra = [
+          tokens && t('diag.tokens.breakdown', {input:formatCount(tokens.inputTokens),output:formatCount(tokens.outputTokens)}),
+          typeof latest.contextChars === 'number' && t('diag.context', {count:formatCount(latest.contextChars)}),
+        ].filter(Boolean).join(' · ')
+        return h(Fragment,null,
+          preview && h('p', {className:'dcp-diag-preview', dir:'auto'}, preview),
+          fields.length > 0 && h('dl', {className:'dcp-explanation'}, fields),
+          meta && (extra || (error && localReason)) ? h('details', {className:'dcp-info'},
+            h('summary',null, h('span',null,meta), h('span',{className:'dcp-info-toggle'},t('diag.details'))),
+            extra && h('div',{className:'dcp-info-extra'},extra),
+            error && localReason && h('div',{className:'dcp-diag-note-error'},error))
+            : meta && h('div',{className:'dcp-info'},meta))
       }
 
       return function PredictionSettings({ t }) {
@@ -1226,23 +1310,11 @@ window.__ModuleLoader__.load({
         const retry = () => { void runtime.retrySettings() }
         const latest = diagnostics.latest
         const status = latest !== null && typeof latest.status === 'string' ? latest.status : null
-        const statusLabel = status === null ? '' : t('diag.status.' + status)
-        const skipDetail = latest !== null && status === 'skipped' ? skipReasonLabel(latest.skipped, t) : ''
-        const local = latest?.localReason
-        const localDetail = !local ? '' : LOCAL_KEYS.has(local) ? t('diag.local.' + local) : skipReasonLabel(local, t)
-        const errorDetail = latest !== null && (status === 'error' || status === 'timeout' || local)
-          && typeof latest.error === 'string' && latest.error !== '' ? latest.error : null
-        const tokens = latest !== null && latest.tokens !== null && typeof latest.tokens === 'object'
-          && typeof latest.tokens.totalTokens === 'number' ? latest.tokens : null
-        const requestedEffort = normalizeEffort(latest?.reasoningEffort)
-        const resolvedEffort = typeof latest?.resolvedReasoningEffort === 'string' && latest.resolvedReasoningEffort !== ''
-          ? latest.resolvedReasoningEffort : null
-        const effortText = resolvedEffort === null
-          ? requestedEffort === 'adaptive' && latest?.dynamicReason && latest?.status === 'ready'
-            ? t('diag.dynamic.default') : effortLabel(requestedEffort, t)
-          : requestedEffort !== 'auto' && resolvedEffort === requestedEffort
-            ? effortLabel(resolvedEffort, t)
-            : t('diag.effortResolved', { resolved: effortLabel(resolvedEffort, t), requested: effortLabel(requestedEffort, t) })
+        const displayed = Number.isFinite(latest?.displayMs)
+        const statusLabel = status === 'ready' && latest.cached ? t('diag.cached')
+          : status === 'ready' && latest.localReason ? t('diag.local')
+          : (status === 'ready' || status === 'pending') && displayed ? t('diag.shown')
+          : status ? t('diag.status.' + status) : ''
         const pending = status === 'pending'
         const canRegenerate = settings.enabled === true && settings.loaded && !settings.saving
           && settings.error !== true && diagnostics.loaded && diagnostics.error !== true
@@ -1311,11 +1383,21 @@ window.__ModuleLoader__.load({
               )
               : null,
           ),
-          diagnostics.stats && h(Usage,{stats:diagnostics.stats,t}),
-          h('div', { className: 'dcp-card dcp-diag', 'data-status': diagnostics.error || errorDetail ? 'error' : statusTone(status) },
-            h('div', { className: 'dcp-diag-head' },
-              h('div', { className: 'dcp-set-text' },
-                h('div', { className: 'dcp-set-title' }, t('diag.title')),
+          h('section', {
+            className: 'dcp-card dcp-diag', 'data-prediction-usage': true,
+            'aria-label': t('usage.title'), 'data-status': diagnostics.error || latest?.error ? 'error' : statusTone(status),
+          },
+            diagnostics.stats && h(Usage, { stats: diagnostics.stats, t, hasLatest: latest !== null }),
+            h('div', { className: 'dcp-latest' },
+              h('div', { className: 'dcp-set-title' }, t('diag.title')),
+              latest && !diagnostics.error && h('div', { className: 'dcp-diag-summary' },
+                h('span', { className: 'dcp-diag-value' },
+                  h('span', { className: 'dcp-sr' }, t('diag.status.label')),
+                  h('span', { className: 'dcp-diag-dot', 'aria-hidden': 'true' }),
+                  statusLabel,
+                ),
+                displayed && h('span', {className:'dcp-diag-value',title:t('diag.delayHint')},
+                  t('diag.delay', {time:formatElapsed(latest.displayMs)})),
               ),
               h('button', {
                 type: 'button', className: 'dcp-regen', disabled: !canRegenerate,
@@ -1332,54 +1414,7 @@ window.__ModuleLoader__.load({
               )
               : latest === null
                 ? h('div', { className: 'dcp-diag-empty' }, diagnostics.loaded ? t('diag.empty') : t('diag.loading'))
-                : h(Fragment, null,
-                  h('div', { className: 'dcp-diag-grid' },
-                    h('div', { className: 'dcp-diag-cell' },
-                      h('span', { className: 'dcp-diag-label' }, t('diag.status.label')),
-                      h('span', { className: 'dcp-diag-value' },
-                        h('span', { className: 'dcp-diag-dot', 'aria-hidden': 'true' }),
-                        status === 'ready' && latest.cached ? t('diag.cached') : local && status === 'ready' ? t('diag.local') : statusLabel,
-                      ),
-                      localDetail !== '' ? h('span', { className: 'dcp-diag-note' },
-                        status === 'ready' ? localDetail : t('diag.local') + ' · ' + localDetail) : null,
-                      skipDetail !== '' ? h('span', { className: 'dcp-diag-note' }, skipDetail) : null,
-                    ),
-                    h('div', { className: 'dcp-diag-cell' },
-                      h('span', { className: 'dcp-diag-label' }, t('diag.time.label')),
-                      h('span', { className: 'dcp-diag-value' }, formatElapsed(latest.elapsedMs)),
-                    ),
-                    h('div', { className: 'dcp-diag-cell' },
-                      h('span', { className: 'dcp-diag-label' }, t('diag.tokens.label')),
-                      h('span', { className: 'dcp-diag-value' }, tokens === null
-                        ? t('diag.tokens.unavailable')
-                        : t('diag.tokens.total', { total: formatCount(tokens.totalTokens) })),
-                      tokens === null ? null : h('span', { className: 'dcp-diag-note' }, t('diag.tokens.breakdown', {
-                        input: formatCount(tokens.inputTokens), output: formatCount(tokens.outputTokens),
-                      })),
-                    ),
-                  ),
-                  errorDetail === null ? null : h('div', { className: 'dcp-diag-note dcp-diag-note-error' }, t('diag.errorDetail', { message: errorDetail })),
-                  typeof latest.preview === 'string' && latest.preview !== ''
-                    ? h('div', { className: 'dcp-diag-preview' }, t('diag.preview', { text: latest.preview }))
-                    : null,
-                  h('div', { className: 'dcp-diag-meta' },
-                    typeof latest.provider === 'string' && latest.provider !== '' && typeof latest.model === 'string' && latest.model !== ''
-                      ? h('span', null, t('diag.meta.model', { provider: latest.provider, model: latest.model }))
-                      : null,
-                    typeof latest.contextChars === 'number'
-                      ? h('span', null, t('diag.context', { count: formatCount(latest.contextChars) }))
-                      : null,
-                    local && !latest.provider ? null : h('span', null, t('diag.meta.effort', { effort: effortText })),
-                    latest.provider && latest.dynamicReason && latest.dynamicTarget
-                      ? h('span', null, t('diag.dynamic.route', {
-                        target: effortLabel(latest.dynamicTarget, t),
-                        reason: t('diag.dynamic.' + latest.dynamicReason),
-                      })) : null,
-                    typeof latest.style === 'string' && latest.style !== ''
-                      ? h('span', null, t('diag.meta.style', { style: t('settings.style.' + (STYLE_OPTIONS.includes(latest.style) ? latest.style : 'balanced')) }))
-                      : null,
-                  ),
-                ),
+                : h(PredictionDetails, {key:latest.sessionId + '/' + latest.startedAt, latest, t}),
           ),
         )
       }

@@ -60,7 +60,7 @@ export function chooseAdaptiveEffort(input) {
   if (STOP.test(last.slice(-240))) return { target: 'max', reason: 'context', skip: 'closed' }
   const clarify = clarification(last, tail, question, recent)
   if (clarify) return { target: 'max', reason: clarify === 'consent' ? 'approval' : 'personal', clarify }
-  if (goal?.phase === 'blocked' || goal?.phase === 'paused') return { target: 'max', reason: 'goal' }
+  if (goal?.phase === 'blocked' || goal?.phase === 'paused') return { target: 'max', reason: 'goal', detail: goal.phase }
   const needsApproval = question && (APPROVAL.test(question) || CONSENT.test(question))
   const personal = question && PERSONAL.test(question)
   const multiple = multipleOpenItems(reply)
@@ -77,7 +77,7 @@ export function chooseAdaptiveEffort(input) {
   const carry = recent.slice(0,-1).some(m => STANDING.test(m.text))
   const conflict = (limits >= 2 && (correction || multiple || REFERENCE.test(ask))) ||
     (carry && (correction || multiple)) || (multiple && APPROVAL.test(ending))
-  if (conflict) return { target: 'max', reason: 'context' }
+  if (conflict) return { target: 'max', reason: 'context', detail: 'conflict' }
 
   const personalQuestion = personal && !needsApproval
   const alternatives = choice && !FIRM_CHOICE.test(last)
@@ -85,16 +85,20 @@ export function chooseAdaptiveEffort(input) {
   const dependent = recent.length > 1 && !personalQuestion && !multiple && !alternatives && !long &&
     (/按(?:上次|之前|前面|原来)|前提|沿用|在此基础上|as before|previous (?:instructions|constraints)/iu.test(last)
       || (REFERENCE.test(last) && !oneGap))
-  if (carry || correction || limits >= 2 || dependent) return { target: 'high', reason: 'context' }
-  if (multiple) return { target: 'high', reason: 'choices' }
+  if (carry || correction || limits >= 2 || dependent) {
+    const detail = correction ? 'correction' : carry ? 'standing' : limits >= 2 ? 'constraints' : 'reference'
+    return { target: 'high', reason: 'context', detail }
+  }
+  if (multiple) return { target: 'high', reason: 'choices', detail: 'tasks' }
   if (personalQuestion) {
     const target = AMOUNT.test(ending) || OBSERVATION.test(ending) ? 'high' : 'medium'
     return { target, reason: 'personal' }
   }
-  if (alternatives) return { target: 'medium', reason: 'choices' }
+  if (alternatives) return { target: 'medium', reason: 'choices', detail: 'alternatives' }
   if (long || reply.length > 3200 || ask.length > 700) return { target: 'medium', reason: 'long' }
   if (recent.length > 1 && /(?:同上|刚才的|上一个|第二个|那几项|继续之前|earlier|previous one)/iu.test(ask)) {
-    return { target: 'medium', reason: 'context' }
+    return { target: 'medium', reason: 'context', detail: 'reference' }
   }
-  return { target: 'low', reason: 'direct' }
+  const detail = oneGap ? 'oneGap' : question ? 'question' : null
+  return { target: 'low', reason: 'direct', ...(detail ? { detail } : {}) }
 }

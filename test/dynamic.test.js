@@ -60,3 +60,20 @@ test('adaptive uses four tiers and respects explicit closure and permission gate
   assert.equal(route('先到这里','好的。').skip,'closed')
   assert.equal(route('帮我看看邮件','打开将标为已读。是否需要我点开？').clarify,'consent')
 })
+
+test('explanations distinguish the active rule within an effort tier', () => {
+  for (const [detail,target,...messages] of [
+    ['oneGap','low','检查安装包','还没测卸载。'],
+    ['question','low','检查字体','字号需要调大吗？'],
+    ['tasks','high','帮我看看','还需测横屏，尚未测竖屏。'],
+    ['alternatives','medium','规划行程','高铁还是飞机？'],
+    ['reference','high','期限是三天','收到','按之前的要求继续','正在整理。'],
+    ['correction','high','做成白色','好','改为绿色','可以改。'],
+    ['standing','high','以后都要用中文','好的','继续','下一步可以检查格式。'],
+    ['constraints','high','只要标题','好的','不要表格','已经处理了。'],
+    ['conflict','max','只要白色','收到','改为蓝色，其他不要动','好的。'],
+  ]) {
+    const result=route(...messages)
+    assert.deepEqual([result.detail,result.target],[detail,target],detail)
+  }
+})

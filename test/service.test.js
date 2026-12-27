@@ -1155,8 +1155,8 @@ test('adaptive keeps the fixed-effort prediction prompt and records display only
   ctx.emit('session/event',session,{type:'user/message',data:human('额外输入')})
   const stats = service.diagnosticsFor().stats
   assert.equal(stats.timings.draw.count,1)
-  assert.equal(stats.timings.ready.count,2)
-  assert.equal(stats.timings.first.count,2)
+  assert.deepEqual(Object.keys(stats.timings),['draw'])
+  assert.equal(service.diagnosticsFor().latest.displayMs,stats.timings.draw.median)
   assert.ok(!('compared' in stats))
   assert.equal(startService(t,makeCtx()).reasoningEffort,'adaptive')
 })
@@ -1203,11 +1203,13 @@ test('reopen uses fresh ids without a call or timing sample and never revives co
     await service.ensurePrediction(id)
     await waitFor(() => service.stateFor(id).status === 'ready')
     const old = service.stateFor(id).prediction
+    assert.equal(service.feedback({sessionId:id,predictionId:old.id,action:'shown'}),true)
     ctx.emit('session/disposed',{id})
     assert.equal(service.stateFor(id).status,'idle')
     await service.ensurePrediction(id)
     const fresh = service.stateFor(id).prediction
     assert.equal(service.diagnosticsFor().latest.cached,true)
+    assert.equal(service.feedback({sessionId:id,predictionId:fresh.id,action:'shown'}),false)
     assert.equal(fresh.text,old.text)
     assert.notEqual(fresh.id,old.id)
     assert.equal(service.accept(id,old.id).ok,false)
@@ -1215,7 +1217,7 @@ test('reopen uses fresh ids without a call or timing sample and never revives co
     ctx.emit('session/disposed',{id})
     assert.equal((await service.ensurePrediction(id)).action,'handled')
   }
-  assert.equal(service.diagnosticsFor().stats.timings.ready.count,2)
+  assert.equal(service.diagnosticsFor().stats.timings.draw.count,2)
   assert.equal(ctx.calls.filter(c => c.kind === 'stream').length,2)
 })
 
@@ -1298,4 +1300,21 @@ test('switching a pinned model aborts the old request, and failed calls never sw
   assert.equal(svc.diagnosticsFor().latest.provider,'other')
   assert.equal(svc.diagnosticsFor().latest.localReason,'error')
   assert.notEqual(svc.stateFor(s.id).prediction.text,'obsolete')
+})
+
+test('latest shows only observed display latency and the matching routing detail', async t => {
+  useHome(t)
+  const ctx = makeCtx({stream:()=>defaultStream({},'可以继续检查。'.repeat(22))})
+  const svc = startService(t,ctx,{reasoningEffort:'adaptive'})
+  const session = makeSession({messages:[human('用红色'),assistant('好的'),human('改为蓝色'),assistant('已处理')]})
+  await svc.generate(session,1)
+  const latest = svc.diagnosticsFor().latest
+  assert.equal(latest.displayMs,null)
+  assert.equal(latest.dynamicDetail,'correction')
+  assert.equal(latest.dynamicTarget,'high')
+  assert.equal(latest.preview,'可以继续检查。'.repeat(22))
+  const predictionId = svc.stateFor(session.id).prediction.id
+  assert.ok(svc.feedback({sessionId:session.id,predictionId,action:'shown',at:latest.startedAt}))
+  assert.equal(svc.diagnosticsFor().latest.displayMs,0)
+  assert.equal(svc.diagnosticsFor().stats.timings.draw.median,0)
 })

@@ -16,7 +16,7 @@ expands the full prediction as a multi-line preview; leaving or blurring
 collapses it back to the three-line summary. Expansion is preview-only and
 never changes the draft or accepts the prediction.
 
-## Prediction behavior in 0.14.0
+## Prediction behavior in 0.14.2
 
 The default **immediate** trigger starts prediction as soon as a top-level
 reply finishes, even when the composer is hidden or you have started typing.
@@ -31,7 +31,7 @@ without a fade.
 A later delta, cancellation or failure may retract the preview. Tab waits
 for a successful stop and matching final text. If the text changed, press
 Tab again after reviewing the updated suggestion. Screen readers announce
-only the final suggestion. Diagnostics still report the full generation time.
+only the final suggestion. The settings panel reports time to first display.
 
 Older conversations and preference refreshes use a 24 ms delay
 to avoid starting work during rapid navigation. The optional **smart** trigger
@@ -51,7 +51,7 @@ Under **Settings → Composer predictions** you can
   model and provider for predictions. The chat model stays unchanged.
 - Choose Auto, Dynamic 2.0, Low, Medium, High or Max. Auto selects the lowest
   recognized rank. An unknown vocabulary falls back to provider order.
-- Review the latest run across sessions, its model, elapsed time, serialized
+- Review the latest run across sessions, its model, time to first display, serialized
   context length and reported token usage. Regenerate targets that run’s
   session. Character counts exclude the system prompt and are not token counts.
 
@@ -101,16 +101,22 @@ model call.
 
 ### Usage
 
-The timing table reports the sample count, median, mean and 90th percentile
-for successful model results within the last 300 automatic predictions in
-this Host process. All three clocks start at prediction generation.
+The settings panel reports one timing, from the start of prediction to the
+first time the suggestion appears in the composer. This includes waiting for
+the composer to become idle and visible. An early preview counts once after
+successful validation. A generated suggestion that never appeared contributes
+no sample.
 
-- First display measures when the composer first shows gray text, including
-  any wait for it to be idle and visible. Unseen results have no display time.
-- First text measures the first visible text delta received from the model.
-- Final text measures when the completed suggestion passes validation.
+The median, mean, 90th percentile and count cover visible model results from
+the most recent 300 automatic attempts in this Host process. Local suggestions,
+cached results and manual regenerations are excluded from that aggregate.
 
-Timings exclude local suggestions, reused results and manual regenerations.
+The latest prediction shows the text, actual reasoning effort and the rule
+that selected it. If the provider uses a different level, the panel shows the
+target and actual levels together. Expand **Details** for input and output
+tokens and context length. The latest result shows a display time only when
+the composer has reported it.
+
 The statistics store contains no message bodies and does not compare sent
 messages with suggestions. Resetting it leaves the latest diagnostic available.
 Restarting the Host clears both.

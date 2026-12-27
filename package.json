@@ -1,6 +1,6 @@
 {
   "name": "dsh-composer-predictions",
-  "version": "0.14.0",
+  "version": "0.14.2",
   "private": true,
   "description": "Next-message predictions for DeepSeek Harness with a separate model picker, four-tier dynamic reasoning and local timing statistics. Tab inserts a draft and Esc dismisses it.",
   "license": "MIT",
